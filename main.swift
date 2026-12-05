@@ -591,9 +591,11 @@ final class Meeting: ObservableObject {
 
     func start() {
         let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd-HHmmss"
+        // Transcripts hold private conversations: readable by the owner only.
         try? FileManager.default.createDirectory(atPath: transcriptDir, withIntermediateDirectories: true)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: transcriptDir)
         file = "\(transcriptDir)/meeting-\(f.string(from: Date())).md"
-        FileManager.default.createFile(atPath: file, contents: nil)
+        FileManager.default.createFile(atPath: file, contents: nil, attributes: [.posixPermissions: 0o600])
         error = ""
         refresh()
         selected = file
@@ -667,6 +669,7 @@ final class Meeting: ObservableObject {
             let out = all.sorted { $0.time < $1.time }
                 .map { "[\(f.string(from: t0.addingTimeInterval($0.time)))] \($0.speaker): \($0.text)\n" }.joined()
             try? out.write(toFile: path, atomically: true, encoding: .utf8)
+            try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
             if self.selected == path { self.lines = parseTranscript(path) }
             self.refresh()
         }
