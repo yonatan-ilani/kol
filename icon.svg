@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#241A45"/>
+      <stop offset="1" stop-color="#0C0A1C"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="512" cy="512" r="420" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#8B5CFF" stop-opacity="0.45"/>
+      <stop offset="1" stop-color="#8B5CFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="voice" x1="214" y1="0" x2="810" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#7C5CFF"/>
+      <stop offset="0.5" stop-color="#EC5BD6"/>
+      <stop offset="1" stop-color="#FF9A62"/>
+    </linearGradient>
+    <linearGradient id="sheen" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.3"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.28"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0.04"/>
+    </linearGradient>
+    <filter id="glow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="34"/>
+    </filter>
+    <g id="pills">
+      <rect x="214" y="412" width="84" height="200" rx="42"/>
+      <rect x="342" y="312" width="84" height="400" rx="42"/>
+      <rect x="470" y="222" width="84" height="580" rx="42"/>
+      <rect x="598" y="312" width="84" height="400" rx="42"/>
+      <rect x="726" y="412" width="84" height="200" rx="42"/>
+    </g>
+  </defs>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#halo)"/>
+  <use href="#pills" fill="url(#voice)" filter="url(#glow)" opacity="0.75"/>
+  <use href="#pills" fill="url(#voice)"/>
+  <use href="#pills" fill="url(#sheen)"/>
+  <rect x="102" y="102" width="820" height="820" rx="183" fill="none" stroke="url(#rim)" stroke-width="4"/>
+</svg>

@@ -1,0 +1,69 @@
+# Kol
+
+A small macOS app for voice input. Kol means "voice" in Hebrew.
+
+- **Dictate anywhere.** Hold a shortcut, speak, release. The text is cleaned up and pasted into whatever input has focus. A floating pill shows the microphone level while you hold the key.
+- **Transcribe meetings.** Record a session and watch a live transcript of your microphone ("Me") and the computer's audio ("Them"). When you stop, a second pass labels each voice. Every session is kept in a history sidebar and saved as a Markdown file in `~/Transcripts`.
+
+The whole app is one Swift file with no dependencies.
+
+## Requirements
+
+- macOS 14 or later, with the Xcode command line tools (`xcode-select --install`)
+- An [ElevenLabs](https://elevenlabs.io) API key, for transcription (Scribe v3 Live while you speak, Scribe v3 for the speaker pass)
+- An [Anthropic](https://console.anthropic.com) API key, for the dictation cleanup (Claude Haiku 5.5). Without one, dictation pastes the raw transcript.
+
+## Setup
+
+Put the keys in `~/.config/kol/env`:
+
+```
+ELEVENLABS_API_KEY=...
+ANTHROPIC_API_KEY=...
+```
+
+Build and run:
+
+```sh
+./build.sh
+open build/Kol.app
+```
+
+macOS asks for three permissions:
+
+| Permission | Needed for |
+|---|---|
+| Accessibility | Seeing the dictation shortcut and pasting the text |
+| Microphone | Dictation and the "Me" side of meetings |
+| Screen & System Audio Recording | The "Them" side of meetings |
+
+Restart Kol after granting Accessibility or Screen Recording.
+
+### Keeping permissions across rebuilds
+
+macOS ties a granted permission to the app's code signature. `build.sh` signs ad hoc by default, so every rebuild loses the grants. To keep them, create a self-signed code-signing certificate named `Murmur Dev` in your login keychain (Keychain Access → Certificate Assistant → Create a Certificate, type "Code Signing"). `build.sh` uses it when it exists.
+
+## Using it
+
+- **Dictation shortcut:** Right Option by default. Click the shortcut button in the window and press any key combination, a single modifier key, or a function key to change it.
+- **Lists:** when you say something like "the action items are…", the items are pasted as a list.
+- **Meetings:** click "New recording". Use headphones; otherwise the microphone also picks up the speakers and the other side appears twice.
+
+## Limits
+
+- Live transcription has no speaker detection. Real speaker labels appear only after you stop a recording.
+- The speaker pass tells people apart by voice, so one person putting on different voices is still one speaker.
+- Dictation pastes through the clipboard and restores the previous contents afterwards.
+- The audio of a recording is held in memory until the speaker pass finishes, about 4 MB per minute.
+
+## Checks
+
+```sh
+BIN=build/Kol.app/Contents/MacOS/Kol
+$BIN --selftest clip.wav    # live transcription of a 16 kHz mono 16-bit WAV
+$BIN --diarize clip.wav     # speaker pass; fails unless it finds more than one voice
+$BIN --polish "some text"   # dictation cleanup
+$BIN --render build/render  # PNG previews of the window and the bubble
+```
+
+`icon.png` is rendered from `icon.svg`; the command is in `build.sh`.
