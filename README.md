@@ -5,7 +5,7 @@ A small macOS app for voice input. Kol means "voice" in Hebrew.
 - **Dictate anywhere.** Hold a shortcut, speak, release. The text is cleaned up and pasted into whatever input has focus. A floating pill shows the microphone level while you hold the key.
 - **Transcribe meetings.** Record a session and watch a live transcript of your microphone ("Me") and the computer's audio ("Them"). When you stop, a second pass labels each voice and Claude Haiku writes a title and a short summary. Every session is kept on the History page and saved as a Markdown file in `~/Transcripts`.
 
-The whole app is one Swift file with no dependencies.
+The whole app is one Swift file with no dependencies, plus a small Python script (`embed.py`) for voice matching.
 
 ## Requirements
 
@@ -48,12 +48,14 @@ macOS ties a granted permission to the app's code signature. `build.sh` signs ad
 - **Dictation shortcut:** Right Option by default. In Settings, click the shortcut button and press any key combination, a single modifier key, or a function key to change it.
 - **Languages:** English and Hebrew by default. Add or remove languages in Settings; the live model only listens for the ones listed.
 - **Lists:** when you say something like "the action items are…", the items are pasted as a list.
+- **Speaker names:** in History, click a speaker's label and type a name. Kol remembers that voice and uses the name in later meetings. This needs [uv](https://docs.astral.sh/uv/); the first use downloads a 27 MB model to `~/.cache/kol`.
 - **Meetings:** click "New recording". Use headphones; otherwise the microphone also picks up the speakers and the other side appears twice.
 
 ## Limits
 
 - Live transcription has no speaker detection. Real speaker labels appear only after you stop a recording.
 - The speaker pass tells people apart by voice, so one person putting on different voices is still one speaker.
+- Voice matching runs on your Mac. Named voices are stored in `~/.config/kol/voices.json` and each session's voice prints next to its transcript; these are biometric data about the people you record. A speaker needs at least 5 seconds of speech, and someone on a phone line in one meeting and a laptop in the next is often not recognised.
 - Dictation pastes through the clipboard and restores the previous contents afterwards.
 - The audio of a recording is held in memory until the speaker pass finishes, about 4 MB per minute.
 
@@ -63,6 +65,7 @@ macOS ties a granted permission to the app's code signature. `build.sh` signs ad
 BIN=build/Kol.app/Contents/MacOS/Kol
 $BIN --selftest clip.wav    # live transcription of a 16 kHz mono 16-bit WAV
 $BIN --diarize clip.wav     # speaker pass; fails unless it finds more than one voice
+$BIN --voices a.wav b.wav   # voice similarity of two clips, 0 to 1 (run from the repo directory)
 $BIN --polish "some text"   # dictation cleanup
 $BIN --summarize file.md     # title and summary for a transcript
 $BIN --render build/render  # PNG previews of the window and the bubble

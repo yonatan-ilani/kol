@@ -6,6 +6,13 @@ import ScreenCaptureKit
 import SwiftUI
 
 let model = "scribe_v3_live"
+// Measured on real read speech: different people stayed below 0.57 on laptop-quality audio and 0.72 when both
+// clips were phone quality, and under 5 s of speech same-speaker scores drop sharply. A speaker takes a known
+// name only when it also beats every other known voice by the margin, because a turn that mixes two people
+// scores about 0.7 against both of them. All three favour an unnamed speaker over a wrong name.
+let voiceMatchThreshold = 0.7
+let voiceMatchMargin = 0.1
+let voiceMinSeconds = 5.0
 let modifierKeys: [Int: (name: String, flag: NSEvent.ModifierFlags)] = [
     54: ("Right ⌘", .command), 55: ("Left ⌘", .command), 56: ("Left ⇧", .shift), 60: ("Right ⇧", .shift),
     58: ("Left ⌥", .option), 61: ("Right ⌥", .option), 59: ("Left ⌃", .control), 62: ("Right ⌃", .control),
@@ -340,7 +347,79 @@ func wav(_ pcm: Data) -> Data {
 
 struct Turn {
     let speaker: String, start: Double
+    var end: Double
     var text: String
+}
+
+func writePrivate(_ data: Data, _ path: String) {
+    let fd = open(path + ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0o600)
+    guard fd >= 0 else { return }
+    fchmod(fd, 0o600)
+    FileHandle(fileDescriptor: fd, closeOnDealloc: true).write(data)
+    rename(path + ".tmp", path)
+}
+
+func readJSON<T: Decodable>(_ path: String) -> T? {
+    (try? Data(contentsOf: URL(fileURLWithPath: path))).flatMap { try? JSONDecoder().decode(T.self, from: $0) }
+}
+
+/// A voice the user has named, averaged over `samples` meetings.
+struct Voice: Codable {
+    var embedding: [Double], samples: Int
+}
+
+let voicesFile = NSString(string: "~/.config/kol/voices.json").expandingTildeInPath
+
+/// The voice prints of one session, by speaker label, next to its transcript.
+func voicePrintsFile(_ path: String) -> String { NSString(string: path).deletingPathExtension + ".voices.json" }
+
+func cosine(_ a: [Double], _ b: [Double]) -> Double {
+    guard a.count == b.count else { return 0 }
+    let dot = zip(a, b).reduce(0) { $0 + $1.0 * $1.1 }
+    let norms = sqrt(a.reduce(0) { $0 + $1 * $1 } * b.reduce(0) { $0 + $1 * $1 })
+    return norms > 0 ? dot / norms : 0
+}
+
+/// Up to a minute of each diarized speaker's own audio, for speakers who said enough to get a voice print.
+func voiceClips(_ pcm: Data, _ turns: [Turn]) -> [(voice: String, pcm: Data)] {
+    let limit = 60 * 32000
+    return Set(turns.map(\.speaker)).sorted().compactMap { voice in
+        var clip = Data()
+        for t in turns where t.speaker == voice && clip.count < limit {
+            let from = min(pcm.count, Int(t.start * 16000) * 2), to = min(pcm.count, Int(t.end * 16000) * 2)
+            if from < to { clip.append(pcm.subdata(in: pcm.startIndex + from..<pcm.startIndex + to)) }
+        }
+        return Double(clip.count) >= voiceMinSeconds * 32000 ? (voice, clip.prefix(limit)) : nil
+    }
+}
+
+/// One voice embedding per 16 kHz PCM clip from embed.py, nil for a clip it could not embed. Returns nil if the
+/// helper could not run. Blocks until the helper exits, so call it off the main thread.
+func embed(_ clips: [Data]) -> [[Double]?]? {
+    let fm = FileManager.default
+    // A GUI app does not inherit the shell PATH.
+    let uv = ["~/.local/bin", "/opt/homebrew/bin", "/usr/local/bin"]
+        .map { NSString(string: "\($0)/uv").expandingTildeInPath }.first { fm.isExecutableFile(atPath: $0) }
+    let script = [Bundle.main.path(forResource: "embed", ofType: "py"), "embed.py"].compactMap { $0 }
+        .first { fm.fileExists(atPath: $0) }
+    guard let uv, let script else { log("voice helper unavailable (uv or embed.py missing)"); return nil }
+    let dir = fm.temporaryDirectory.appendingPathComponent("kol-\(UUID().uuidString)").path
+    try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    defer { try? fm.removeItem(atPath: dir) }
+    let files = clips.indices.map { "\(dir)/\($0).wav" }
+    for (file, pcm) in zip(files, clips) { writePrivate(wav(pcm), file) }
+    let p = Process(), out = Pipe()
+    p.executableURL = URL(fileURLWithPath: uv)
+    p.arguments = ["run", "--quiet", script] + files
+    p.standardOutput = out
+    // The first run downloads the model, so the limit is generous.
+    DispatchQueue.global().asyncAfter(deadline: .now() + 120) { if p.isRunning { p.terminate() } }
+    guard (try? p.run()) != nil else { log("voice helper did not start"); return nil }
+    let data = out.fileHandleForReading.readDataToEndOfFile()
+    p.waitUntilExit()
+    guard p.terminationStatus == 0, let prints = try? JSONDecoder().decode([[Double]?].self, from: data),
+          prints.count == clips.count else { log("voice helper failed (exit \(p.terminationStatus))"); return nil }
+    return prints
 }
 
 /// Batch transcription that tells voices apart, which the live endpoint cannot. Calls back with nil on failure.
@@ -369,9 +448,9 @@ func diarize(_ pcm: Data, _ done: @escaping ([Turn]?) -> Void) {
             let isWord = w["type"] as? String == "word"
             let speaker = w["speaker_id"] as? String ?? "speaker_0", start = w["start"] as? Double ?? lastEnd
             // A new bubble on a change of voice, or after a pause of two seconds.
-            if isWord, turns.last?.speaker != speaker || start - lastEnd > 2 { turns.append(Turn(speaker: speaker, start: start, text: "")) }
+            if isWord, turns.last?.speaker != speaker || start - lastEnd > 2 { turns.append(Turn(speaker: speaker, start: start, end: start, text: "")) }
             if !turns.isEmpty { turns[turns.count - 1].text += w["text"] as? String ?? "" }
-            if isWord { lastEnd = w["end"] as? Double ?? start }
+            if isWord { lastEnd = w["end"] as? Double ?? start; turns[turns.count - 1].end = lastEnd }
         }
         done(turns)
     }.resume()
@@ -602,7 +681,9 @@ final class Meeting: ObservableObject {
 
     func delete(_ s: Session) {
         if started != nil && s.path == file { stop() }
-        try? FileManager.default.trashItem(at: URL(fileURLWithPath: s.path), resultingItemURL: nil)
+        for path in [s.path, voicePrintsFile(s.path)] {
+            try? FileManager.default.trashItem(at: URL(fileURLWithPath: path), resultingItemURL: nil)
+        }
         refresh()
         if selected == s.path { selected = sessions.first?.path }
     }
@@ -711,6 +792,7 @@ final class Meeting: ObservableObject {
         status = "Identifying speakers…"
         let group = DispatchGroup()
         var all: [(time: Double, speaker: String, text: String)] = []
+        var clips: [(label: String, pcm: Data)] = []
         var failed = false
         for (source, pcm) in sources {
             group.enter()
@@ -719,20 +801,22 @@ final class Meeting: ObservableObject {
                     defer { group.leave() }
                     guard let turns else { failed = true; return }
                     let voices = turns.reduce(into: [String]()) { if !$0.contains($1.speaker) { $0.append($1.speaker) } }
-                    for t in turns {
-                        let n = voices.firstIndex(of: t.speaker)! + 1
-                        let name = source == "mic" ? (voices.count == 1 ? "Me" : "Speaker \(n)")
-                                                   : (voices.count == 1 ? "Them" : "Remote \(n)")
-                        let text = t.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !text.isEmpty { all.append((offsets[source]! + t.start, name, text)) }
+                    let label = { (voice: String) -> String in
+                        let n = voices.firstIndex(of: voice)! + 1
+                        return source == "mic" ? (voices.count == 1 ? "Me" : "Speaker \(n)")
+                                               : (voices.count == 1 ? "Them" : "Remote \(n)")
                     }
+                    for t in turns {
+                        let text = t.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                        if !text.isEmpty { all.append((offsets[source]! + t.start, label(t.speaker), text)) }
+                    }
+                    clips += voiceClips(pcm, turns).map { (label($0.voice), $0.pcm) }
                 }
             }
         }
         group.notify(queue: .main) {
-            self.status = ""
-            defer { self.summarize(path) }
-            guard !failed, !all.isEmpty else { return }
+            let finish = { self.status = ""; self.summarize(path) }
+            guard !failed, !all.isEmpty else { finish(); return }
             let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
             let out = all.sorted { $0.time < $1.time }
                 .map { "[\(f.string(from: t0.addingTimeInterval($0.time)))] \($0.speaker): \($0.text)\n" }.joined()
@@ -740,7 +824,64 @@ final class Meeting: ObservableObject {
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
             if self.selected == path { self.lines = parseTranscript(path) }
             self.refresh()
+            guard !clips.isEmpty else { finish(); return }
+            DispatchQueue.global().async {
+                let embedded = embed(clips.map(\.pcm))
+                DispatchQueue.main.async {
+                    defer { finish() }
+                    guard let embedded, FileManager.default.fileExists(atPath: path) else { return }
+                    var prints: [String: [Double]] = [:]
+                    for (clip, print) in zip(clips, embedded) { prints[clip.label] = print }
+                    writePrivate(try! JSONEncoder().encode(prints), voicePrintsFile(path))
+                    let known: [String: Voice] = readJSON(voicesFile) ?? [:]
+                    // "Me" keeps its label, which is what puts the user's own bubbles on the right.
+                    let matches = prints.filter { $0.key != "Me" }.compactMap { p -> (label: String, name: String, score: Double)? in
+                        let scores = known.map { (name: $0.key, score: cosine(p.value, $0.value.embedding)) }.sorted { $0.score > $1.score }
+                        guard let best = scores.first, best.score >= voiceMatchThreshold,
+                              scores.count < 2 || best.score - scores[1].score >= voiceMatchMargin else { return nil }
+                        return (p.key, best.name, best.score)
+                    }.sorted { $0.score > $1.score }
+                    var names: [String: String] = [:]
+                    for m in matches where names[m.label] == nil && !names.values.contains(m.name) { names[m.label] = m.name }
+                    self.relabel(path, names)
+                }
+            }
         }
+    }
+
+    /// Renames speakers in a session's transcript and voice prints.
+    private func relabel(_ path: String, _ names: [String: String]) {
+        guard !names.isEmpty, let raw = try? String(contentsOfFile: path, encoding: .utf8) else { return }
+        let out = raw.split(separator: "\n", omittingEmptySubsequences: false).map { l -> String in
+            guard let m = try? lineRegex.wholeMatch(in: String(l)), let time = m[1].substring, let speaker = m[2].substring,
+                  let text = m[3].substring, let name = names[String(speaker)] else { return String(l) }
+            return "[\(time)] \(name): \(text)"
+        }.joined(separator: "\n")
+        writePrivate(Data(out.utf8), path)
+        if var prints: [String: [Double]] = readJSON(voicePrintsFile(path)) {
+            for (old, new) in names { if let print = prints.removeValue(forKey: old) { prints[new] = print } }
+            writePrivate(try! JSONEncoder().encode(prints), voicePrintsFile(path))
+        }
+        if selected == path { lines = parseTranscript(path) }
+        refresh()
+    }
+
+    /// Names a speaker of the selected session and, if the session has that voice's print, remembers the voice.
+    func rename(_ old: String, to raw: String) {
+        let name = raw.filter { $0 != ":" && !$0.isNewline }.trimmingCharacters(in: .whitespaces)
+        guard let path = selected, !name.isEmpty, name != old else { return }
+        relabel(path, [old: name])
+        guard let prints: [String: [Double]] = readJSON(voicePrintsFile(path)), let print = prints[name] else { return }
+        var known: [String: Voice] = readJSON(voicesFile) ?? [:]
+        if let v = known[name], v.embedding.count == print.count {
+            let n = Double(v.samples)
+            known[name] = Voice(embedding: zip(v.embedding, print).map { ($0 * n + $1) / (n + 1) }, samples: v.samples + 1)
+        } else {
+            known[name] = Voice(embedding: print, samples: 1)
+        }
+        try? FileManager.default.createDirectory(atPath: NSString(string: voicesFile).deletingLastPathComponent,
+                                                 withIntermediateDirectories: true)
+        writePrivate(try! JSONEncoder().encode(known), voicesFile)
     }
 }
 
@@ -907,7 +1048,10 @@ struct RootView: View {
                                 m.selected == nil ? "Pick one from the list." : "")
                 } else {
                     summaryHeader(m.selected)
-                    TranscriptView(lines: m.lines, partial: m.isLive ? m.partial : [:])
+                    TranscriptView(lines: m.lines, partial: m.isLive ? m.partial : [:],
+                                   rename: m.isLive || !m.status.isEmpty ? nil : { old in
+                                       if let name = askName(old) { m.rename(old, to: name) }
+                                   })
                     Divider()
                     HStack { Spacer(); copyButton(m.lines) }.padding(.horizontal, 20).padding(.vertical, 12)
                 }
@@ -976,9 +1120,22 @@ struct RootView: View {
     }
 }
 
+func askName(_ old: String) -> String? {
+    let alert = NSAlert()
+    alert.messageText = "Rename \(old)"
+    alert.informativeText = "The name replaces this label throughout the transcript. If Kol kept a voice print for this speaker, it will also use the name in later meetings."
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+    alert.accessoryView = field
+    alert.window.initialFirstResponder = field
+    alert.addButton(withTitle: "Rename")
+    alert.addButton(withTitle: "Cancel")
+    return alert.runModal() == .alertFirstButtonReturn ? field.stringValue : nil
+}
+
 struct TranscriptView: View {
     let lines: [Line]
     let partial: [String: String]
+    var rename: ((String) -> Void)? = nil
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -997,12 +1154,20 @@ struct TranscriptView: View {
     func row(_ speaker: String, _ time: String, _ text: String, live: Bool) -> some View {
         let me = speaker == "Me"
         let palette: [Color] = [.gray, .teal, .orange, .pink, .green, .blue]
-        let n = (Int(speaker.filter(\.isNumber)) ?? 1) + (speaker.hasPrefix("Remote") ? 2 : 0)
+        // A name has no number, so its letters pick a colour that stays the same across meetings.
+        let n = (Int(speaker.filter(\.isNumber)) ?? (speaker == "Them" ? 1 : 2 + speaker.unicodeScalars.reduce(0) { $0 + Int($1.value) } % 5))
+            + (speaker.hasPrefix("Remote") ? 2 : 0)
         let color = me ? brand : palette[(n - 1) % palette.count]
         return HStack {
             if me { Spacer(minLength: 70) }
             VStack(alignment: .leading, spacing: 3) {
-                Text("\(speaker) · \(time)").font(.caption2.weight(.semibold)).foregroundStyle(color == .gray ? Color.secondary : color)
+                let label = Text("\(speaker) · \(time)").font(.caption2.weight(.semibold))
+                    .foregroundStyle(color == .gray ? Color.secondary : color)
+                if let rename, !live {
+                    Button { rename(speaker) } label: { label }.buttonStyle(.plain).help("Name this speaker")
+                } else {
+                    label
+                }
                 Text(text).textSelection(.enabled)
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
@@ -1169,9 +1334,9 @@ func render(_ dir: String) -> Never {
     m.file = "live"
     m.selected = "live"
     m.lines = [
-        Line(time: "10:02:11", speaker: "Them", text: "Can you walk us through where the rollout stands?"),
+        Line(time: "10:02:11", speaker: "Dana", text: "Can you walk us through where the rollout stands?"),
         Line(time: "10:02:19", speaker: "Me", text: "Sure. Staging is done, and production goes out on Monday."),
-        Line(time: "10:02:31", speaker: "Them", text: "Great. Anything blocking?"),
+        Line(time: "10:02:31", speaker: "Dana", text: "Great. Anything blocking?"),
     ]
     m.live = m.lines
     let size = NSSize(width: 860, height: 580)
@@ -1199,11 +1364,23 @@ if let i = CommandLine.arguments.firstIndex(of: "--summarize") {
     dispatchMain()
 }
 if let i = CommandLine.arguments.firstIndex(of: "--diarize") {
-    diarize(try! Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[i + 1])).dropFirst(44)) { turns in
+    let pcm = Data(try! Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[i + 1])).dropFirst(44))
+    diarize(pcm) { turns in
         (turns ?? []).forEach { print(String(format: "%6.1fs %@: %@", $0.start, $0.speaker, $0.text)) }
+        let clips = voiceClips(pcm, turns ?? [])
+        if clips.count > 1, let prints = embed(clips.map(\.pcm)), let a = prints[0], let b = prints[1] {
+            print(String(format: "voice similarity %@ / %@: %.3f", clips[0].voice, clips[1].voice, cosine(a, b)))
+        }
         exit(Set((turns ?? []).map(\.speaker)).count > 1 ? 0 : 1)
     }
     dispatchMain()
+}
+if let i = CommandLine.arguments.firstIndex(of: "--voices") {
+    let clips = CommandLine.arguments[(i + 1)...].prefix(2).map { try! Data(contentsOf: URL(fileURLWithPath: $0)).dropFirst(44) }
+    guard clips.count == 2, let prints = embed(clips) else { exit(1) }
+    guard let a = prints[0], let b = prints[1] else { print("a clip could not be embedded"); exit(2) }
+    print(String(format: "%.3f", cosine(a, b)))
+    exit(0)
 }
 if let i = CommandLine.arguments.firstIndex(of: "--selftest") { selftest(CommandLine.arguments[i + 1]) }
 if let i = CommandLine.arguments.firstIndex(of: "--render") { render(CommandLine.arguments[i + 1]) }
