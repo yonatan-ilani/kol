@@ -6,8 +6,6 @@ import ScreenCaptureKit
 import SwiftUI
 
 let model = "scribe_v3_live"
-// With no hint the live model sometimes writes short English as Arabic. Naming the languages you speak stops that.
-let language = "en", otherLanguages = ["he"]
 let modifierKeys: [Int: (name: String, flag: NSEvent.ModifierFlags)] = [
     54: ("Right ⌘", .command), 55: ("Left ⌘", .command), 56: ("Left ⇧", .shift), 60: ("Right ⇧", .shift),
     58: ("Left ⌥", .option), 61: ("Right ⌥", .option), 59: ("Left ⌃", .control), 62: ("Right ⌃", .control),
@@ -77,7 +75,6 @@ struct ShortcutRecorder: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text("Dictation shortcut")
             Button(monitor == nil ? hotkeyName() : "Press a shortcut…") { monitor == nil ? start() : stop() }
             if monitor != nil { Text("Esc to cancel").font(.caption).foregroundStyle(.secondary) }
         }
@@ -187,9 +184,11 @@ final class Scribe {
 
     func start() {
         let strategy = vad ? "vad&vad_silence_threshold_secs=0.7" : "manual"
+        // With no hint the live model sometimes writes short English as Arabic, so it is told what to expect.
+        let languages = spokenLanguages()
         var req = URLRequest(url: URL(string:
             "wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=\(model)&audio_format=pcm_16000&commit_strategy=\(strategy)"
-            + "&language_code=\(language)" + otherLanguages.map { "&secondary_languages=\($0)" }.joined())!)
+            + "&language_code=\(languages[0])" + languages.dropFirst().map { "&secondary_languages=\($0)" }.joined())!)
         req.setValue(secret("ELEVENLABS_API_KEY"), forHTTPHeaderField: "xi-api-key")
         task = URLSession.shared.webSocketTask(with: req)
         task?.resume()
@@ -500,6 +499,10 @@ struct Line: Identifiable {
 }
 
 /// One recorded meeting: a file in the transcript folder.
+func transcriptText(_ lines: [Line]) -> String {
+    lines.map { "[\($0.time)] \($0.speaker): \($0.text)" }.joined(separator: "\n")
+}
+
 struct Session: Identifiable, Hashable {
     let path: String, title: String, snippet: String
     var id: String { path }
@@ -530,7 +533,8 @@ func sessionTitle(_ path: String) -> String {
 final class Meeting: ObservableObject {
     @Published var sessions: [Session] = []
     @Published var selected: String? { didSet { if selected != oldValue { lines = selected.map(parseTranscript) ?? [] } } }
-    @Published var lines: [Line] = []  // the selected session
+    @Published var lines: [Line] = []  // the session selected in History
+    @Published var live: [Line] = []  // the session recorded in this run, shown on Home
     @Published var partial: [String: String] = [:]
     @Published var started: Date?
     @Published var error = ""
@@ -546,7 +550,6 @@ final class Meeting: ObservableObject {
     private var scribes: [Scribe] = []
 
     var isLive: Bool { started != nil && selected == file }
-    var text: String { lines.map { "[\($0.time)] \($0.speaker): \($0.text)" }.joined(separator: "\n") }
 
     init() {
         refresh()
@@ -583,6 +586,7 @@ final class Meeting: ObservableObject {
                 let first = out.seekToEndOfFile() == 0
                 out.write("[\(line.time)] \(line.speaker): \(line.text)\n".data(using: .utf8)!)
                 out.closeFile()
+                self.live.append(line)
                 if self.selected == self.file { self.lines.append(line) }
                 if first { self.refresh() }
             }
@@ -600,6 +604,7 @@ final class Meeting: ObservableObject {
         file = "\(transcriptDir)/meeting-\(f.string(from: Date())).md"
         FileManager.default.createFile(atPath: file, contents: nil, attributes: [.posixPermissions: 0o600])
         error = ""
+        live = []
         refresh()
         selected = file
         // ponytail: speakers are split by audio source, not voice. Without headphones the mic also
@@ -674,6 +679,7 @@ final class Meeting: ObservableObject {
             try? out.write(toFile: path, atomically: true, encoding: .utf8)
             try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
             if self.selected == path { self.lines = parseTranscript(path) }
+            if self.file == path { self.live = parseTranscript(path) }
             self.refresh()
         }
     }
@@ -681,127 +687,236 @@ final class Meeting: ObservableObject {
 
 let brand = Color(red: 0.37, green: 0.33, blue: 0.95)
 
-struct MeetingView: View {
+let languageNames: [String: String] = [
+    "en": "English", "he": "Hebrew", "ar": "Arabic", "es": "Spanish", "fr": "French", "de": "German",
+    "ru": "Russian", "pt": "Portuguese", "it": "Italian", "nl": "Dutch", "tr": "Turkish", "pl": "Polish",
+    "uk": "Ukrainian", "hi": "Hindi", "zh": "Chinese", "ja": "Japanese", "ko": "Korean", "sv": "Swedish",
+    "el": "Greek", "ro": "Romanian", "fa": "Persian", "am": "Amharic", "yi": "Yiddish", "cs": "Czech",
+    "hu": "Hungarian", "da": "Danish", "fi": "Finnish", "no": "Norwegian", "id": "Indonesian", "th": "Thai",
+]
+
+/// The languages you speak, main one first. Stored as a comma-separated list of language codes.
+func spokenLanguages() -> [String] {
+    let codes = (UserDefaults.standard.string(forKey: "languages") ?? "en,he").split(separator: ",").map(String.init)
+    return codes.isEmpty ? ["en"] : codes
+}
+
+enum Page: String, CaseIterable {
+    case home = "Home", history = "History", settings = "Settings"
+    var icon: String { ["Home": "house", "History": "clock.arrow.circlepath", "Settings": "gearshape"][rawValue]! }
+}
+
+struct RootView: View {
     @ObservedObject var m: Meeting
+    @State var page = Page.home
     @AppStorage("hotkeyName") var storedHotkeyName = ""  // re-renders the hint when the shortcut changes
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar
+            nav
             Divider()
-            VStack(spacing: 0) {
-                header
-                if !m.error.isEmpty {
-                    Label(m.error, systemImage: "exclamationmark.triangle.fill")
-                        .font(.callout).foregroundStyle(.orange)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20).padding(.bottom, 12)
+            Group {
+                switch page {
+                case .home: home
+                case .history: history
+                case .settings: settings
                 }
-                if !m.status.isEmpty {
-                    HStack(spacing: 8) { ProgressView().controlSize(.small); Text(m.status).font(.callout).foregroundStyle(.secondary) }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 20).padding(.bottom, 12)
-                }
-                Divider()
-                if m.lines.isEmpty && !(m.isLive && !m.partial.isEmpty) { empty } else { transcript }
-                Divider()
-                footer
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .frame(minWidth: 720, minHeight: 440)
+        .frame(minWidth: 760, minHeight: 460)
         .background(Color(nsColor: .windowBackgroundColor))
     }
 
-    var sidebar: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("History").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                .padding(.horizontal, 16).padding(.top, 42).padding(.bottom, 4)
-            if m.sessions.isEmpty {
-                Text("Recorded meetings appear here.").font(.caption).foregroundStyle(.tertiary)
-                    .padding(.horizontal, 16).padding(.top, 4)
-                Spacer()
-            } else {
-                List(m.sessions, selection: $m.selected) { s in
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack(spacing: 5) {
-                            if m.started != nil && s.path == m.file { Circle().fill(.red).frame(width: 6, height: 6) }
-                            Text(s.title).font(.system(size: 12.5, weight: .medium))
-                        }
-                        Text(s.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    var nav: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(Page.allCases, id: \.self) { p in
+                Button { page = p } label: {
+                    HStack(spacing: 9) {
+                        Image(systemName: p.icon).frame(width: 18)
+                        Text(p.rawValue)
+                        Spacer()
+                        if p == .home && m.started != nil { Circle().fill(.red).frame(width: 7, height: 7) }
                     }
-                    .padding(.vertical, 2)
-                    .contextMenu {
-                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: s.path)]) }
-                        Button("Move to Trash") { m.delete(s) }
-                    }
+                    .font(.system(size: 13, weight: page == p ? .semibold : .regular))
+                    .padding(.horizontal, 10).padding(.vertical, 7)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .fill(page == p ? Color.primary.opacity(0.09) : .clear))
+                    .contentShape(Rectangle())
                 }
-                .listStyle(.sidebar)
-                .scrollContentBackground(.hidden)
+                .buttonStyle(.plain)
             }
+            Spacer()
         }
-        .frame(width: 210)
+        .padding(.horizontal, 10).padding(.top, 46)
+        .frame(width: 168)
         .background(Color.primary.opacity(0.035))
     }
 
-    var header: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Kol").font(.system(size: 24, weight: .bold, design: .rounded))
-                Text("Dictate anywhere. Transcribe meetings.").font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button(action: m.toggle) {
-                HStack(spacing: 7) {
-                    Image(systemName: m.started == nil ? "record.circle" : "stop.fill")
-                    if let start = m.started {
-                        TimelineView(.periodic(from: start, by: 1)) { c in
-                            Text(Duration.seconds(max(0, c.date.timeIntervalSince(start)))
-                                .formatted(.time(pattern: .minuteSecond))).monospacedDigit()
-                        }
-                    } else {
-                        Text("New recording")
-                    }
+    // MARK: Home
+
+    var home: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Kol").font(.system(size: 24, weight: .bold, design: .rounded))
+                    Text("Dictate anywhere. Transcribe meetings.").font(.caption).foregroundStyle(.secondary)
                 }
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 15).padding(.vertical, 8)
-                .background(Capsule().fill(m.started == nil ? brand : Color.red))
+                Spacer()
+                recordButton
             }
-            .buttonStyle(.plain)
+            .padding(.horizontal, 20).padding(.top, 22).padding(.bottom, 14)
+            if !m.error.isEmpty {
+                Label(m.error, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20).padding(.bottom, 12)
+            }
+            if !m.status.isEmpty {
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text(m.status).font(.callout).foregroundStyle(.secondary) }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20).padding(.bottom, 12)
+            }
+            Divider()
+            if m.live.isEmpty && m.partial.isEmpty {
+                placeholder(m.started != nil ? "Listening…" : "Hold \(hotkeyName()) anywhere to dictate",
+                            m.started != nil ? "Speak, or play the meeting audio."
+                                             : "Or start a recording for a live transcript with speakers.")
+            } else {
+                TranscriptView(lines: m.live, partial: m.started != nil ? m.partial : [:])
+                Divider()
+                HStack { Spacer(); copyButton(m.live) }.padding(.horizontal, 20).padding(.vertical, 12)
+            }
         }
-        .padding(.horizontal, 20).padding(.top, 22).padding(.bottom, 14)
     }
 
-    var empty: some View {
+    var recordButton: some View {
+        Button(action: m.toggle) {
+            HStack(spacing: 7) {
+                Image(systemName: m.started == nil ? "record.circle" : "stop.fill")
+                if let start = m.started {
+                    TimelineView(.periodic(from: start, by: 1)) { c in
+                        Text(Duration.seconds(max(0, c.date.timeIntervalSince(start)))
+                            .formatted(.time(pattern: .minuteSecond))).monospacedDigit()
+                    }
+                } else {
+                    Text("New recording")
+                }
+            }
+            .font(.system(size: 13, weight: .semibold))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 15).padding(.vertical, 8)
+            .background(Capsule().fill(m.started == nil ? brand : Color.red))
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: History
+
+    var history: some View {
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 0) {
+                pageTitle("History").padding(.horizontal, 16).padding(.top, 22).padding(.bottom, 8)
+                if m.sessions.isEmpty {
+                    Text("Recordings appear here.").font(.caption).foregroundStyle(.tertiary).padding(.horizontal, 16)
+                    Spacer()
+                } else {
+                    List(m.sessions, selection: $m.selected) { s in
+                        VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 5) {
+                                if m.started != nil && s.path == m.file { Circle().fill(.red).frame(width: 6, height: 6) }
+                                Text(s.title).font(.system(size: 12.5, weight: .medium))
+                            }
+                            Text(s.snippet).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
+                        .padding(.vertical, 2)
+                        .contextMenu {
+                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: s.path)]) }
+                            Button("Move to Trash") { m.delete(s) }
+                        }
+                    }
+                    .listStyle(.sidebar)
+                    .scrollContentBackground(.hidden)
+                }
+            }
+            .frame(width: 230)
+            Divider()
+            VStack(spacing: 0) {
+                if m.lines.isEmpty && !(m.isLive && !m.partial.isEmpty) {
+                    placeholder(m.selected == nil ? "No recording selected" : "No speech in this recording",
+                                m.selected == nil ? "Pick one from the list." : "")
+                } else {
+                    TranscriptView(lines: m.lines, partial: m.isLive ? m.partial : [:])
+                    Divider()
+                    HStack { Spacer(); copyButton(m.lines) }.padding(.horizontal, 20).padding(.vertical, 12)
+                }
+            }
+        }
+    }
+
+    // MARK: Settings
+
+    var settings: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 26) {
+                pageTitle("Settings")
+                section("Dictation shortcut", "Hold it in any app to dictate. Release to paste the text.") {
+                    ShortcutRecorder()
+                }
+                section("Languages", "Kol listens only for these. The main language is assumed when a phrase is too short to tell.") {
+                    LanguageSettings()
+                }
+            }
+            .frame(maxWidth: 460, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 24)
+        }
+    }
+
+    func section(_ title: String, _ note: String, @ViewBuilder _ content: () -> some View) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline)
+            Text(note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            content().padding(.top, 2)
+        }
+    }
+
+    // MARK: Shared pieces
+
+    func pageTitle(_ s: String) -> some View { Text(s).font(.system(size: 20, weight: .bold, design: .rounded)) }
+
+    func placeholder(_ title: String, _ note: String) -> some View {
         VStack(spacing: 10) {
             Image(systemName: "waveform").font(.system(size: 42, weight: .light)).foregroundStyle(brand.opacity(0.75))
-            if m.isLive {
-                Text("Listening…").font(.headline)
-                Text("Speak, or play the meeting audio.").font(.subheadline).foregroundStyle(.secondary)
-            } else {
-                Text("Hold \(hotkeyName()) anywhere to dictate").font(.headline)
-                Text("Or start a recording for a live transcript with speakers.")
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
+            Text(title).font(.headline)
+            if !note.isEmpty { Text(note).font(.subheadline).foregroundStyle(.secondary) }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity).padding(30)
     }
 
-    var transcript: some View {
+    func copyButton(_ lines: [Line]) -> some View {
+        Button {
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.setString(transcriptText(lines), forType: .string)
+        } label: { Label("Copy transcript", systemImage: "doc.on.doc") }
+    }
+}
+
+struct TranscriptView: View {
+    let lines: [Line]
+    let partial: [String: String]
+
+    var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 10) {
-                    ForEach(m.lines) { row($0.speaker, $0.time, $0.text, live: false) }
-                    if m.isLive {
-                        ForEach(m.partial.sorted(by: { $0.key < $1.key }), id: \.key) {
-                            row($0.key, "now", $0.value, live: true)
-                        }
-                    }
+                    ForEach(lines) { row($0.speaker, $0.time, $0.text, live: false) }
+                    ForEach(partial.sorted(by: { $0.key < $1.key }), id: \.key) { row($0.key, "now", $0.value, live: true) }
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(20)
             }
-            .onChange(of: m.lines.count) { proxy.scrollTo("end") }
+            .onChange(of: lines.count) { proxy.scrollTo("end") }
         }
     }
 
@@ -823,18 +938,43 @@ struct MeetingView: View {
             if !me { Spacer(minLength: 70) }
         }
     }
+}
 
-    var footer: some View {
-        HStack {
-            ShortcutRecorder()
-            Spacer()
-            Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(m.text, forType: .string)
-            } label: { Label("Copy transcript", systemImage: "doc.on.doc") }
-                .disabled(m.lines.isEmpty)
+struct LanguageSettings: View {
+    @AppStorage("languages") var stored = "en,he"
+
+    var codes: [String] { stored.split(separator: ",").map(String.init) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(codes, id: \.self) { code in
+                HStack(spacing: 8) {
+                    Text(languageNames[code] ?? code)
+                    if code == codes.first {
+                        Text("Main").font(.caption2.weight(.semibold)).foregroundStyle(brand)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Capsule().fill(brand.opacity(0.14)))
+                    }
+                    Spacer()
+                    if code != codes.first {
+                        Button("Make main") { stored = ([code] + codes.filter { $0 != code }).joined(separator: ",") }
+                            .buttonStyle(.link).font(.caption)
+                    }
+                    Button { stored = codes.filter { $0 != code }.joined(separator: ",") } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain).disabled(codes.count == 1).help("Remove")
+                }
+                .padding(.horizontal, 12).padding(.vertical, 7)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
+            }
+            Menu("Add language") {
+                ForEach(languageNames.filter { !codes.contains($0.key) }.sorted { $0.value < $1.value }, id: \.key) { code, name in
+                    Button(name) { stored = (codes + [code]).joined(separator: ",") }
+                }
+            }
+            .fixedSize().padding(.top, 4)
         }
-        .padding(.horizontal, 20).padding(.vertical, 12)
     }
 }
 
@@ -875,14 +1015,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc func showMeeting() {
         if window == nil {
-            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 560),
+            let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 860, height: 580),
                              styleMask: [.titled, .closable, .resizable, .miniaturizable, .fullSizeContentView],
                              backing: .buffered, defer: false)
             w.title = "Kol"
             w.titleVisibility = .hidden
             w.titlebarAppearsTransparent = true
             w.isMovableByWindowBackground = true
-            w.contentView = NSHostingView(rootView: MeetingView(m: meeting))
+            w.contentView = NSHostingView(rootView: RootView(m: meeting))
             w.isReleasedWhenClosed = false
             w.center()
             window = w
@@ -956,9 +1096,13 @@ func render(_ dir: String) -> Never {
         Line(time: "10:02:19", speaker: "Me", text: "Sure. Staging is done, and production goes out on Monday."),
         Line(time: "10:02:31", speaker: "Them", text: "Great. Anything blocking?"),
     ]
+    m.live = m.lines
+    let size = NSSize(width: 860, height: 580)
+    png(RootView(m: m, page: .history), size, "\(dir)/history.png")
+    png(RootView(m: m, page: .settings), size, "\(dir)/settings.png")
     m.partial = ["Me": "Only the contract review, which"]
     m.started = Date().addingTimeInterval(-83)
-    png(MeetingView(m: m), NSSize(width: 800, height: 560), "\(dir)/meeting.png")
+    png(RootView(m: m, page: .home), size, "\(dir)/home.png")
     let b = Bubble()
     b.levels = [0.9, 0.7, 0.45, 0.25, 0.1]
     png(BubbleView(b: b).background(Color.gray), NSSize(width: 90, height: 44), "\(dir)/bubble.png")

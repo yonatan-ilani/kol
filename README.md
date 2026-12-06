@@ -3,7 +3,7 @@
 A small macOS app for voice input. Kol means "voice" in Hebrew.
 
 - **Dictate anywhere.** Hold a shortcut, speak, release. The text is cleaned up and pasted into whatever input has focus. A floating pill shows the microphone level while you hold the key.
-- **Transcribe meetings.** Record a session and watch a live transcript of your microphone ("Me") and the computer's audio ("Them"). When you stop, a second pass labels each voice. Every session is kept in a history sidebar and saved as a Markdown file in `~/Transcripts`.
+- **Transcribe meetings.** Record a session and watch a live transcript of your microphone ("Me") and the computer's audio ("Them"). When you stop, a second pass labels each voice. Every session is kept on the History page and saved as a Markdown file in `~/Transcripts`.
 
 The whole app is one Swift file with no dependencies.
 
@@ -45,7 +45,8 @@ macOS ties a granted permission to the app's code signature. `build.sh` signs ad
 
 ## Using it
 
-- **Dictation shortcut:** Right Option by default. Click the shortcut button in the window and press any key combination, a single modifier key, or a function key to change it.
+- **Dictation shortcut:** Right Option by default. In Settings, click the shortcut button and press any key combination, a single modifier key, or a function key to change it.
+- **Languages:** English and Hebrew by default. Add or remove languages in Settings; the live model only listens for the ones listed.
 - **Lists:** when you say something like "the action items are…", the items are pasted as a list.
 - **Meetings:** click "New recording". Use headphones; otherwise the microphone also picks up the speakers and the other side appears twice.
 
