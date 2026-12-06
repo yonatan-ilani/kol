@@ -6,6 +6,8 @@ import ScreenCaptureKit
 import SwiftUI
 
 let model = "scribe_v3_live"
+// With no hint the live model sometimes writes short English as Arabic. Naming the languages you speak stops that.
+let language = "en", otherLanguages = ["he"]
 let modifierKeys: [Int: (name: String, flag: NSEvent.ModifierFlags)] = [
     54: ("Right ⌘", .command), 55: ("Left ⌘", .command), 56: ("Left ⇧", .shift), 60: ("Right ⇧", .shift),
     58: ("Left ⌥", .option), 61: ("Right ⌥", .option), 59: ("Left ⌃", .control), 62: ("Right ⌃", .control),
@@ -186,7 +188,8 @@ final class Scribe {
     func start() {
         let strategy = vad ? "vad&vad_silence_threshold_secs=0.7" : "manual"
         var req = URLRequest(url: URL(string:
-            "wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=\(model)&audio_format=pcm_16000&commit_strategy=\(strategy)")!)
+            "wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=\(model)&audio_format=pcm_16000&commit_strategy=\(strategy)"
+            + "&language_code=\(language)" + otherLanguages.map { "&secondary_languages=\($0)" }.joined())!)
         req.setValue(secret("ELEVENLABS_API_KEY"), forHTTPHeaderField: "xi-api-key")
         task = URLSession.shared.webSocketTask(with: req)
         task?.resume()
