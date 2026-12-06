@@ -3,7 +3,7 @@
 A small macOS app for voice input. Kol means "voice" in Hebrew.
 
 - **Dictate anywhere.** Hold a shortcut, speak, release. The text is cleaned up and pasted into whatever input has focus. A floating pill shows the microphone level while you hold the key.
-- **Transcribe meetings.** Record a session and watch a live transcript of your microphone ("Me") and the computer's audio ("Them"). When you stop, a second pass labels each voice. Every session is kept on the History page and saved as a Markdown file in `~/Transcripts`.
+- **Transcribe meetings.** Record a session and watch a live transcript of your microphone ("Me") and the computer's audio ("Them"). When you stop, a second pass labels each voice and Claude Haiku writes a title and a short summary. Every session is kept on the History page and saved as a Markdown file in `~/Transcripts`.
 
 The whole app is one Swift file with no dependencies.
 
@@ -11,7 +11,7 @@ The whole app is one Swift file with no dependencies.
 
 - macOS 14 or later, with the Xcode command line tools (`xcode-select --install`)
 - An [ElevenLabs](https://elevenlabs.io) API key, for transcription (Scribe v3 Live while you speak, Scribe v3 for the speaker pass)
-- An [Anthropic](https://console.anthropic.com) API key, for the dictation cleanup (Claude Haiku 5.5). Without one, dictation pastes the raw transcript.
+- An [Anthropic](https://console.anthropic.com) API key, for the dictation cleanup and the session summaries (Claude Haiku 5.5). Without one, dictation pastes the raw transcript and sessions are listed by date.
 
 ## Setup
 
@@ -64,6 +64,7 @@ BIN=build/Kol.app/Contents/MacOS/Kol
 $BIN --selftest clip.wav    # live transcription of a 16 kHz mono 16-bit WAV
 $BIN --diarize clip.wav     # speaker pass; fails unless it finds more than one voice
 $BIN --polish "some text"   # dictation cleanup
+$BIN --summarize file.md     # title and summary for a transcript
 $BIN --render build/render  # PNG previews of the window and the bubble
 ```
 
