@@ -389,6 +389,7 @@ func voiceClips(_ pcm: Data, _ turns: [Turn]) -> [(voice: String, pcm: Data)] {
             let from = min(pcm.count, Int(t.start * 16000) * 2), to = min(pcm.count, Int(t.end * 16000) * 2)
             if from < to { clip.append(pcm.subdata(in: pcm.startIndex + from..<pcm.startIndex + to)) }
         }
+        log(String(format: "voice clip %@: %.1fs of speech", voice, Double(clip.count) / 32000))
         return Double(clip.count) >= voiceMinSeconds * 32000 ? (voice, clip.prefix(limit)) : nil
     }
 }
@@ -831,12 +832,16 @@ final class Meeting: ObservableObject {
                     defer { finish() }
                     guard let embedded, FileManager.default.fileExists(atPath: path) else { return }
                     var prints: [String: [Double]] = [:]
-                    for (clip, print) in zip(clips, embedded) { prints[clip.label] = print }
+                    for (clip, print) in zip(clips, embedded) {
+                        prints[clip.label] = print
+                        if print == nil { log("no voice print for \(clip.label): the helper found too little speech") }
+                    }
                     writePrivate(try! JSONEncoder().encode(prints), voicePrintsFile(path))
                     let known: [String: Voice] = readJSON(voicesFile) ?? [:]
                     // "Me" keeps its label, which is what puts the user's own bubbles on the right.
                     let matches = prints.filter { $0.key != "Me" }.compactMap { p -> (label: String, name: String, score: Double)? in
                         let scores = known.map { (name: $0.key, score: cosine(p.value, $0.value.embedding)) }.sorted { $0.score > $1.score }
+                        if let best = scores.first { log(String(format: "voice match %@: best %.2f, next %.2f", p.key, best.score, scores.count > 1 ? scores[1].score : 0)) }
                         guard let best = scores.first, best.score >= voiceMatchThreshold,
                               scores.count < 2 || best.score - scores[1].score >= voiceMatchMargin else { return nil }
                         return (p.key, best.name, best.score)
@@ -871,7 +876,13 @@ final class Meeting: ObservableObject {
         let name = raw.filter { $0 != ":" && !$0.isNewline }.trimmingCharacters(in: .whitespaces)
         guard let path = selected, !name.isEmpty, name != old else { return }
         relabel(path, [old: name])
-        guard let prints: [String: [Double]] = readJSON(voicePrintsFile(path)), let print = prints[name] else { return }
+        guard let prints: [String: [Double]] = readJSON(voicePrintsFile(path)), let print = prints[name] else {
+            let alert = NSAlert()
+            alert.messageText = "Renamed, but the voice was not saved"
+            alert.informativeText = "Kol has no voice print for this speaker in this session, usually because they spoke for less than \(Int(voiceMinSeconds)) seconds. Name them again in a session where they speak more."
+            alert.runModal()
+            return
+        }
         var known: [String: Voice] = readJSON(voicesFile) ?? [:]
         if let v = known[name], v.embedding.count == print.count {
             let n = Double(v.samples)
