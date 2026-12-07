@@ -520,6 +520,7 @@ struct FindingCardView: View {
                                 Text(f.when).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Text(f.text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                            if !f.review.isEmpty { Text("Kol has changes for you to review. Open Kol.").font(.caption.weight(.semibold)).foregroundStyle(brand) }
                         }
                     }
                 }
@@ -665,6 +666,7 @@ struct Finding: Identifiable {
     let id = UUID()
     let when: String
     var text: String
+    var review = ""  // written by Kol from git, never by the agent
     var running = true
     var folder = "", branch: String?  // set while a watcher's changes wait for the user to open a pull request
 }
@@ -715,8 +717,10 @@ let git = "/usr/bin/git", gitSafe = ["-c", "core.hooksPath=/dev/null", "-c", "co
 /// skills, and no reading elsewhere on the disk, which it could otherwise copy into a pull request. A watcher that
 /// may change things edits a throwaway git worktree, and Kol commits the result to a local branch itself;
 /// `branch` is that branch when there is something to review. Blocks, so call it off the main thread.
-func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, branch: String?) {
-    guard let claude = tool("claude") else { return ("Claude Code was not found. Install it, then try again.", nil) }
+/// `text` is what the agent wrote; `review` is written by Kol from git, and is shown apart from it so the agent
+/// cannot imitate the list of changes the user relies on.
+func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, review: String, branch: String?) {
+    guard let claude = tool("claude") else { return ("", "Claude Code was not found. Install it, then try again.", nil) }
     let fm = FileManager.default
     let scratch = fm.temporaryDirectory.appendingPathComponent("kol-\(UUID().uuidString)").path
     var dir = w.folder, branch: String?
@@ -724,7 +728,7 @@ func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, branch: Str
         let stamp = DateFormatter(); stamp.dateFormat = "yyyyMMdd-HHmmss"
         let name = "kol/\(stamp.string(from: Date()))"
         guard !dir.isEmpty, run(git, gitSafe + ["worktree", "add", "-q", "-b", name, scratch], in: dir).ok else {
-            return ("This watcher may change files, so its folder must be a git repository. Choose one in Settings.", nil)
+            return ("", "This watcher may change files, so its folder must be a git repository. Choose one in Settings.", nil)
         }
         (dir, branch) = (scratch, name)
     } else if dir.isEmpty {
@@ -754,23 +758,23 @@ func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, branch: Str
                               "--tools", tools.joined(separator: ","),
                               "--allowedTools", "Read(./**)"] + (w.allowChanges ? ["Edit(./**)"] : []),
                      in: dir, input: prompt, limit: 1200)
-    var text = answer.out.isEmpty ? "Claude Code returned nothing." : answer.out
+    let text = answer.out.isEmpty ? "Claude Code returned nothing." : answer.out
     if !answer.ok { log("claude did not finish cleanly") }
-    guard let name = branch else { return (text, nil) }
+    guard let name = branch else { return (text, "", nil) }
     // The worktree's .git file says where git keeps its data; an agent that rewrote it could point git at
     // settings of its own choosing, so no git command runs in the worktree unless the file is untouched.
     guard (try? String(contentsOfFile: scratch + "/.git", encoding: .utf8)) == link else {
         try? fm.removeItem(atPath: scratch)
         run(git, gitSafe + ["worktree", "prune"], in: w.folder)
         run(git, gitSafe + ["branch", "-D", name], in: w.folder)
-        return (text + "\n\nThe changes were discarded because the working copy's git link was altered.", nil)
+        return (text, "The changes were discarded because the working copy's git link was altered.", nil)
     }
-    let discard = { (why: String) -> (String, String?) in
+    let discard = { (why: String) -> (String, String, String?) in
         run(git, gitSafe + ["worktree", "remove", "--force", scratch], in: w.folder)
         run(git, gitSafe + ["branch", "-D", name], in: w.folder)
-        return (text + why, nil)
+        return (text, why, nil)
     }
-    guard run(git, gitSafe + ["add", "-A"], in: scratch).ok else { return discard("\n\nThe changes could not be staged and were discarded.") }
+    guard run(git, gitSafe + ["add", "-A"], in: scratch).ok else { return discard("The changes could not be staged and were discarded.") }
     let files = run(git, gitSafe + ["diff", "--cached", "--name-only", "-z"], in: scratch).out.split(separator: "\0").map(String.init)
     guard !files.isEmpty else { return discard("") }
     // Files that make a repository, its CI or its tools run programs are not something a meeting should be able
@@ -778,21 +782,24 @@ func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, branch: Str
     // complete, which is why nothing is published without the user reading the diff.
     let entryPoints = ["makefile", "dockerfile", "jenkinsfile", "package.json", "claude.md", "agents.md", "justfile", "rakefile"]
     let risky = files.filter { f in
-        f.lowercased().split(separator: "/").contains { $0.hasPrefix(".") || entryPoints.contains(String($0)) || $0.contains("pipelines") }
+        f.unicodeScalars.contains { CharacterSet.controlCharacters.contains($0) }
+            || f.lowercased().split(separator: "/").contains { $0.hasPrefix(".") || entryPoints.contains(String($0)) || $0.contains("pipelines") }
     }
     guard risky.isEmpty else {
-        return discard("\n\nThe changes were discarded because they touched build, CI, hook or agent settings: \(risky.joined(separator: ", "))")
+        let names = risky.map { String($0.unicodeScalars.filter { !CharacterSet.controlCharacters.contains($0) }) }
+        return discard("The changes were discarded because they touched build, CI, hook or agent settings, or had unusual file names: \(names.joined(separator: ", "))")
     }
+    let binary = run(git, gitSafe + ["diff", "--cached", "--numstat"], in: scratch).out.split(separator: "\n").contains { $0.hasPrefix("-\t-") }
     guard run(git, gitSafe + ["commit", "-q", "-m", "Kol watcher: \(w.when.prefix(60))"], in: scratch).ok else {
-        return discard("\n\nThe changes could not be committed and were discarded.")
+        return discard("The changes could not be committed and were discarded.")
     }
-    let diff = run(git, gitSafe + ["show", "--format=", "--no-ext-diff", "--no-textconv", "HEAD"], in: scratch).out
-    text += "\n\n— Written by Kol, not by the agent —\nLocal branch \(name), nothing pushed. Files changed:\n\(files.joined(separator: "\n"))\n\n"
-    // The button to publish is offered only when the whole diff is on screen.
-    guard diff.count <= 8000 else {
-        return (text + "The diff is too long to show here (\(diff.count) characters). Review the branch and push it yourself.", nil)
+    let diff = run(git, gitSafe + ["show", "--format=", "--no-ext-diff", "--no-textconv", "HEAD"], in: scratch)
+    let review = "Local branch \(name), nothing pushed. Files changed:\n\(files.joined(separator: "\n"))\n\n"
+    // The button to publish is offered only when the whole change is on screen as text.
+    guard diff.ok, !binary, diff.out.count <= 8000, files.allSatisfy({ diff.out.contains("diff --git a/\($0) ") }) else {
+        return (text, review + "The change cannot be shown in full here (\(binary ? "it has binary files" : "\(diff.out.count) characters")). Review the branch and push it yourself.", nil)
     }
-    return (text + diff, name)
+    return (text, review + diff.out, name)
 }
 
 /// Pushes a watcher's branch and opens a draft pull request. Returns the pull request's address, or what failed.
@@ -1052,7 +1059,7 @@ final class Meeting: ObservableObject {
                     let answer = runClaude(w, path)
                     DispatchQueue.main.async {
                         if let i = self.findings.firstIndex(where: { $0.id == finding.id }) {
-                            self.findings[i].text = answer.text
+                            (self.findings[i].text, self.findings[i].review) = (answer.text, answer.review)
                             self.findings[i].running = false
                             (self.findings[i].folder, self.findings[i].branch) = (w.folder, answer.branch)
                         } else {
@@ -1060,7 +1067,7 @@ final class Meeting: ObservableObject {
                         }
                         guard FileManager.default.fileExists(atPath: path) else { return }
                         let old = (try? String(contentsOfFile: findingsFile(path), encoding: .utf8)) ?? ""
-                        writePrivate(Data("\(old)When: \(w.when)\n\(answer.text)\n\n".utf8), findingsFile(path))
+                        writePrivate(Data("\(old)When: \(w.when)\n\(answer.text)\n\(answer.review)\n\n".utf8), findingsFile(path))
                     }
                 }
             }
@@ -1198,13 +1205,21 @@ struct RootView: View {
                                     Text(f.when).font(.caption.weight(.semibold)).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 Text(f.text).font(.callout).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                if !f.review.isEmpty {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Label("From git, not from the agent", systemImage: "checkmark.shield").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                                        Text(f.review).font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                    }
+                                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.2)))
+                                }
                                 if f.branch != nil { Button("Open draft pull request") { m.publish(f.id) }.controlSize(.small) }
                             }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 20).padding(.vertical, 12)
                 }
-                .frame(maxHeight: 190)
+                .frame(maxHeight: 320)
             }
         }
     }
@@ -1622,7 +1637,9 @@ func render(_ dir: String) -> Never {
     sampleWatchers = [Watcher(when: "Anyone talks about the rollout plan", task: "Compare what was said with docs/rollout.md and list anything that no longer matches. Check the dates, the owners and the order of the steps, and say which line of the document each mismatch is on. If the meeting changed a decision, quote the sentence where it changed.",
                               folder: "/Users/me/work/handbook", live: true)]
     m.findings = [Finding(when: "Anyone talks about the rollout plan",
-                          text: "docs/rollout.md still says production ships Wednesday; the meeting moved it to Monday.", running: false)]
+                          text: "docs/rollout.md still says production ships Wednesday; the meeting moved it to Monday.",
+                          review: "Local branch kol/20261205-100412, nothing pushed. Files changed:\ndocs/rollout.md\n\n-Production ships Wednesday\n+Production ships Monday",
+                          running: false, branch: "kol/20261205-100412")]
     m.lines = [
         Line(time: "10:02:11", speaker: "Them", text: "Can you walk us through where the rollout stands?"),
         Line(time: "10:02:19", speaker: "Me", text: "Sure. Staging is done, and production goes out on Monday."),
@@ -1671,7 +1688,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--watch"), CommandLine.argument
         print("matched: \(reason)")
         DispatchQueue.global().async {
             let answer = runClaude(w, path)
-            print(answer.text)
+            print(answer.text + "\n--- from Kol ---\n" + answer.review)
             if let branch = answer.branch, a.contains("--open-pr") { print(openPullRequest(w.folder, branch, "Kol watcher: \(w.when.prefix(60))", answer.text)) }
             exit(0)
         }
