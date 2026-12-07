@@ -199,6 +199,13 @@ func log(_ s: String) {
     if let h = FileHandle(forWritingAtPath: logFile) { h.seekToEndOfFile(); h.write(line); h.closeFile() }
 }
 
+/// Names and jargon the user listed in Settings, which the transcription models are told to listen for.
+func keyterms() -> [String] {
+    (UserDefaults.standard.string(forKey: "terms") ?? "").split(whereSeparator: { $0 == "," || $0.isNewline })
+        .map { $0.trimmingCharacters(in: .whitespaces) }
+        .filter { !$0.isEmpty && $0.count <= 50 && $0.split(separator: " ").count <= 5 }
+}
+
 /// One realtime transcription session. Takes 16 kHz mono int16 PCM.
 final class Scribe {
     var onPartial: (String) -> Void = { _ in }
@@ -206,6 +213,9 @@ final class Scribe {
     private var task: URLSessionWebSocketTask?
     private var closed = false
     private let vad: Bool
+    // The service drops a session that gets many tiny messages, and system audio arrives in tiny buffers.
+    private var pending = Data()
+    private let queue = DispatchQueue(label: "scribe.send")
 
     init(vad: Bool) { self.vad = vad }
 
@@ -213,9 +223,14 @@ final class Scribe {
         let strategy = vad ? "vad&vad_silence_threshold_secs=0.7" : "manual"
         // With no hint the live model sometimes writes short English as Arabic, so it is told what to expect.
         let languages = spokenLanguages()
-        var req = URLRequest(url: URL(string:
+        // The live model takes at most 100 terms and 1000 characters in total.
+        var terms: [String] = []
+        for term in keyterms().prefix(100) where (terms + [term]).joined().count <= 1000 { terms.append(term) }
+        var url = URLComponents(string:
             "wss://api.elevenlabs.io/v1/speech-to-text/realtime?model_id=\(model)&audio_format=pcm_16000&commit_strategy=\(strategy)"
-            + "&language_code=\(languages[0])" + languages.dropFirst().map { "&secondary_languages=\($0)" }.joined())!)
+            + "&language_code=\(languages[0])" + languages.dropFirst().map { "&secondary_languages=\($0)" }.joined())!
+        url.queryItems = (url.queryItems ?? []) + terms.map { URLQueryItem(name: "keyterms", value: $0) }
+        var req = URLRequest(url: url.url!)
         req.setValue(secret("ELEVENLABS_API_KEY"), forHTTPHeaderField: "xi-api-key")
         task = URLSession.shared.webSocketTask(with: req)
         task?.resume()
@@ -223,10 +238,15 @@ final class Scribe {
     }
 
     func send(_ pcm: Data, commit: Bool = false) {
-        let msg: [String: Any] = ["message_type": "input_audio_chunk", "audio_base_64": pcm.base64EncodedString(),
-                                  "commit": commit, "sample_rate": 16000]
-        let json = String(data: try! JSONSerialization.data(withJSONObject: msg), encoding: .utf8)!
-        task?.send(.string(json)) { _ in }
+        queue.async {
+            self.pending.append(pcm)
+            guard commit || self.pending.count >= 3200 else { return }  // a tenth of a second
+            let msg: [String: Any] = ["message_type": "input_audio_chunk", "audio_base_64": self.pending.base64EncodedString(),
+                                      "commit": commit, "sample_rate": 16000]
+            self.pending = Data()
+            let json = String(data: try! JSONSerialization.data(withJSONObject: msg), encoding: .utf8)!
+            self.task?.send(.string(json)) { _ in }
+        }
     }
 
     func commit() { send(Data(), commit: true) }
@@ -429,14 +449,14 @@ func embed(_ clips: [Data]) -> [[Double]?]? {
 }
 
 /// Batch transcription that tells voices apart, which the live endpoint cannot. Calls back with nil on failure.
-func diarize(_ pcm: Data, _ done: @escaping ([Turn]?) -> Void) {
+func diarize(_ pcm: Data, tries: Int = 3, _ done: @escaping ([Turn]?) -> Void) {
     let boundary = "kol-\(UUID().uuidString)"
     var req = URLRequest(url: URL(string: "https://api.elevenlabs.io/v1/speech-to-text")!, timeoutInterval: 900)
     req.httpMethod = "POST"
     req.setValue(secret("ELEVENLABS_API_KEY"), forHTTPHeaderField: "xi-api-key")
     req.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "content-type")
     var body = Data()
-    for (name, value) in [("model_id", "scribe_v3"), ("diarize", "true")] {
+    for (name, value) in [("model_id", "scribe_v3"), ("diarize", "true")] + keyterms().prefix(1000).map { ("keyterms", $0) } {
         body.append("--\(boundary)\r\ncontent-disposition: form-data; name=\"\(name)\"\r\n\r\n\(value)\r\n".data(using: .utf8)!)
     }
     body.append("--\(boundary)\r\ncontent-disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\ncontent-type: audio/wav\r\n\r\n".data(using: .utf8)!)
@@ -447,6 +467,16 @@ func diarize(_ pcm: Data, _ done: @escaping ([Turn]?) -> Void) {
               let words = m["words"] as? [[String: Any]] else {
             log("diarize failed: \(data.flatMap { String(data: $0, encoding: .utf8) } ?? "\(String(describing: error))")")
             done(nil); return
+        }
+        // The model sometimes gets stuck repeating one syllable, returns it as a single word minutes long, and
+        // drops the speech it covers. Another attempt at the same audio usually comes out whole.
+        let stuck = words.contains { w in
+            (w["text"] as? String ?? "").count > 200 || (w["end"] as? Double ?? 0) - (w["start"] as? Double ?? 0) > 30
+        }
+        if stuck {
+            log("diarize: the model got stuck repeating itself\(tries > 1 ? ", trying again" : "")")
+            tries > 1 ? diarize(pcm, tries: tries - 1, done) : done(nil)
+            return
         }
         var turns: [Turn] = []
         var lastEnd = 0.0
@@ -1043,6 +1073,12 @@ final class Meeting: ObservableObject {
         }
         group.notify(queue: .main) {
             let finish = { self.status = ""; self.summarize(path); self.watch(path, live: false) }
+            // A speaker pass that lost much of what the live transcript heard is not an improvement on it.
+            let words = { (texts: [String]) in texts.reduce(0) { $0 + $1.split(separator: " ").count } }
+            if words(all.map(\.text)) * 10 < words(parseTranscript(path).map(\.text)) * 6 {
+                log("speaker pass kept fewer than 60% of the live words; keeping the live transcript")
+                failed = true
+            }
             guard !failed, !all.isEmpty else { finish(); return }
             let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
             let out = all.sorted { $0.time < $1.time }
@@ -1375,6 +1411,9 @@ struct RootView: View {
                 section("Languages", "Kol listens only for these. The main language is assumed when a phrase is too short to tell.") {
                     LanguageSettings()
                 }
+                section("Dictionary", "Names and terms Kol should recognise, such as product names and abbreviations. One per line or separated by commas.") {
+                    DictionarySettings()
+                }
                 section("Watchers", "Claude Haiku reads each meeting for the things you describe. When one comes up, Claude Code gets the task and the transcript, and its answer appears in a floating card and in History.") {
                     WatcherSettings()
                 }
@@ -1532,6 +1571,14 @@ struct LanguageSettings: View {
             }
             .fixedSize().padding(.top, 4)
         }
+    }
+}
+
+struct DictionarySettings: View {
+    @AppStorage("terms") var terms = ""
+
+    var body: some View {
+        TextField("Orky, LSS, playbook", text: $terms, axis: .vertical).lineLimit(2...20).modifier(PromptField())
     }
 }
 

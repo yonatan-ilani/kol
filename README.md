@@ -47,6 +47,7 @@ macOS ties a granted permission to the app's code signature. `build.sh` signs ad
 
 - **Dictation shortcut:** Right Option by default. In Settings, click the shortcut button and press any key combination, a single modifier key, or a function key to change it.
 - **Languages:** English and Hebrew by default. Add or remove languages in Settings; the live model only listens for the ones listed.
+- **Dictionary:** list product names, people and abbreviations in Settings. Both the live model and the speaker pass are told to listen for them, which matters most for English terms inside another language.
 - **Lists:** when you say something like "the action items are…", the items are pasted as a list.
 - **Speaker names:** in History, click a speaker's label and type a name. Kol remembers that voice and uses the name in later meetings. This needs [uv](https://docs.astral.sh/uv/); the first use downloads a 27 MB model to `~/.cache/kol`.
 - **Watchers:** in Settings, describe something to listen for and what [Claude Code](https://claude.com/claude-code) should do when it comes up, either during the meeting or after it. Claude Haiku checks the transcript; on a match, Claude Code runs in the folder you chose and its answer appears in a floating card at the top right of the screen, on Home, and in History. A watcher never gets a shell, connectors or skills, only file tools. By default it can only read. With the box ticked, it edits a throwaway copy of the folder's git repository; Kol commits that to a local `kol/...` branch, and a button on Home pushes it and opens a draft pull request.
@@ -54,6 +55,7 @@ macOS ties a granted permission to the app's code signature. `build.sh` signs ad
 
 ## Limits
 
+- The speaker-pass model occasionally gets stuck repeating a syllable and drops minutes of speech. Kol detects this, tries up to three times, and otherwise keeps the live transcript.
 - Live transcription has no speaker detection. Real speaker labels appear only after you stop a recording.
 - The speaker pass tells people apart by voice, so one person putting on different voices is still one speaker.
 - Voice matching runs on your Mac. Named voices are stored in `~/.config/kol/voices.json` and each session's voice prints next to its transcript; these are biometric data about the people you record. A speaker needs at least 5 seconds of speech, and someone on a phone line in one meeting and a laptop in the next is often not recognised.
