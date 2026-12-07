@@ -49,7 +49,7 @@ macOS ties a granted permission to the app's code signature. `build.sh` signs ad
 - **Languages:** English and Hebrew by default. Add or remove languages in Settings; the live model only listens for the ones listed.
 - **Lists:** when you say something like "the action items are…", the items are pasted as a list.
 - **Speaker names:** in History, click a speaker's label and type a name. Kol remembers that voice and uses the name in later meetings. This needs [uv](https://docs.astral.sh/uv/); the first use downloads a 27 MB model to `~/.cache/kol`.
-- **Watchers:** in Settings, describe something to listen for and what [Claude Code](https://claude.com/claude-code) should do when it comes up, either during the meeting or after it. Claude Haiku checks the transcript; on a match, Claude Code runs in the folder you chose and its answer appears on Home and in History. A watcher can only read files unless you tick the box that lets it change files, commit and open pull requests.
+- **Watchers:** in Settings, describe something to listen for and what [Claude Code](https://claude.com/claude-code) should do when it comes up, either during the meeting or after it. Claude Haiku checks the transcript; on a match, Claude Code runs in the folder you chose and its answer appears on Home and in History. A watcher can only read files unless you tick the box that lets it change files, commit, push to `origin` and open a pull request; it never gets other commands.
 - **Meetings:** click "New recording". Use headphones; otherwise the microphone also picks up the speakers and the other side appears twice.
 
 ## Limits
@@ -68,7 +68,7 @@ macOS ties a granted permission to the app's code signature. `build.sh` signs ad
 BIN=build/Kol.app/Contents/MacOS/Kol
 $BIN --selftest clip.wav    # live transcription of a 16 kHz mono 16-bit WAV
 $BIN --diarize clip.wav     # speaker pass; fails unless it finds more than one voice
-$BIN --watch file.md "when" "task"  # trigger check, then a read-only Claude Code run in this folder
+$BIN --watch file.md "when" "task"  # trigger check, then a read-only Claude Code run in this folder (--allow-changes to test edits)
 $BIN --voices a.wav b.wav   # voice similarity of two clips, 0 to 1 (run from the repo directory)
 $BIN --polish "some text"   # dictation cleanup
 $BIN --summarize file.md     # title and summary for a transcript
