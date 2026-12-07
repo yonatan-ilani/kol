@@ -49,6 +49,7 @@ macOS ties a granted permission to the app's code signature. `build.sh` signs ad
 - **Languages:** English and Hebrew by default. Add or remove languages in Settings; the live model only listens for the ones listed.
 - **Lists:** when you say something like "the action items are…", the items are pasted as a list.
 - **Speaker names:** in History, click a speaker's label and type a name. Kol remembers that voice and uses the name in later meetings. This needs [uv](https://docs.astral.sh/uv/); the first use downloads a 27 MB model to `~/.cache/kol`.
+- **Watchers:** in Settings, describe something to listen for and what [Claude Code](https://claude.com/claude-code) should do when it comes up, either during the meeting or after it. Claude Haiku checks the transcript; on a match, Claude Code runs in the folder you chose and its answer appears on Home and in History. A watcher can only read files unless you tick the box that lets it change files, commit and open pull requests.
 - **Meetings:** click "New recording". Use headphones; otherwise the microphone also picks up the speakers and the other side appears twice.
 
 ## Limits
@@ -56,6 +57,8 @@ macOS ties a granted permission to the app's code signature. `build.sh` signs ad
 - Live transcription has no speaker detection. Real speaker labels appear only after you stop a recording.
 - The speaker pass tells people apart by voice, so one person putting on different voices is still one speaker.
 - Voice matching runs on your Mac. Named voices are stored in `~/.config/kol/voices.json` and each session's voice prints next to its transcript; these are biometric data about the people you record. A speaker needs at least 5 seconds of speech, and someone on a phone line in one meeting and a laptop in the next is often not recognised.
+- A watcher hands what people said in a meeting to an agent. With changes allowed, anyone in the meeting can influence what it writes or opens as a pull request, so review its work before merging.
+- A live watcher is checked every 5 transcript lines and waits 5 minutes after it fires.
 - Dictation pastes through the clipboard and restores the previous contents afterwards.
 - The audio of a recording is held in memory until the speaker pass finishes, about 4 MB per minute.
 
@@ -65,6 +68,7 @@ macOS ties a granted permission to the app's code signature. `build.sh` signs ad
 BIN=build/Kol.app/Contents/MacOS/Kol
 $BIN --selftest clip.wav    # live transcription of a 16 kHz mono 16-bit WAV
 $BIN --diarize clip.wav     # speaker pass; fails unless it finds more than one voice
+$BIN --watch file.md "when" "task"  # trigger check, then a read-only Claude Code run in this folder
 $BIN --voices a.wav b.wav   # voice similarity of two clips, 0 to 1 (run from the repo directory)
 $BIN --polish "some text"   # dictation cleanup
 $BIN --summarize file.md     # title and summary for a transcript
