@@ -686,7 +686,8 @@ func run(_ program: String, _ args: [String], in dir: String, input: String = ""
 let git = "/usr/bin/git", gitSafe = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
 
 /// Runs Claude Code without a terminal for a watcher and returns its answer. What people say in a meeting
-/// reaches this prompt, so the agent gets file tools only: no shell, no connectors, no skills. A watcher that
+/// reaches this prompt, so the agent gets file tools only, limited to its folder: no shell, no connectors, no
+/// skills, and no reading elsewhere on the disk, which it could otherwise copy into a pull request. A watcher that
 /// may change things edits a throwaway git worktree, and Kol commits the result to a local branch itself;
 /// `branch` is that branch when there is something to review. Blocks, so call it off the main thread.
 func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, branch: String?) {
@@ -725,22 +726,29 @@ func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, branch: Str
     let tools = ["Read", "Grep", "Glob"] + (w.allowChanges ? ["Edit", "Write"] : [])
     let answer = run(claude, ["-p", "--strict-mcp-config", "--disable-slash-commands", "--permission-mode", "dontAsk",
                               "--tools", tools.joined(separator: ","),
-                              "--allowedTools", "Read", "Grep", "Glob"] + (w.allowChanges ? ["Edit(./**)"] : []),
+                              "--allowedTools", "Read(./**)"] + (w.allowChanges ? ["Edit(./**)"] : []),
                      in: dir, input: prompt, limit: 1200)
     var text = answer.out.isEmpty ? "Claude Code returned nothing." : answer.out
     if !answer.ok { log("claude did not finish cleanly") }
     guard let name = branch else { return (text, nil) }
     // The worktree's .git file says where git keeps its data; an agent that rewrote it could point git at
-    // settings of its own choosing.
-    let changed = run(git, gitSafe + ["status", "--porcelain"], in: scratch).out.split(separator: "\n").count
-    guard changed > 0, (try? String(contentsOfFile: scratch + "/.git", encoding: .utf8)) == link,
+    // settings of its own choosing, so no git command runs in the worktree unless the file is untouched.
+    guard (try? String(contentsOfFile: scratch + "/.git", encoding: .utf8)) == link else {
+        try? fm.removeItem(atPath: scratch)
+        run(git, gitSafe + ["worktree", "prune"], in: w.folder)
+        run(git, gitSafe + ["branch", "-D", name], in: w.folder)
+        return (text + "\n\nThe changes were discarded because the working copy's git link was altered.", nil)
+    }
+    let files = run(git, gitSafe + ["status", "--porcelain"], in: scratch).out
+    let changed = files.split(separator: "\n").count
+    guard changed > 0,
           run(git, gitSafe + ["add", "-A"], in: scratch).ok,
           run(git, gitSafe + ["commit", "-q", "-m", "Kol watcher: \(w.when.prefix(60))"], in: scratch).ok else {
         run(git, gitSafe + ["worktree", "remove", "--force", scratch], in: w.folder)
         run(git, gitSafe + ["branch", "-D", name], in: w.folder)
         return (text + (changed > 0 ? "\n\nThe changes could not be committed and were discarded." : ""), nil)
     }
-    text += "\n\n\(changed) file\(changed == 1 ? "" : "s") changed on the local branch \(name). Nothing has been pushed."
+    text += "\n\n\(changed) file\(changed == 1 ? "" : "s") changed on the local branch \(name). Nothing has been pushed.\n\(files)"
     return (text, name)
 }
 
