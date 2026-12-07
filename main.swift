@@ -749,7 +749,8 @@ func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, branch: Str
     </transcript>
     """
     let tools = ["Read", "Grep", "Glob"] + (w.allowChanges ? ["Edit", "Write"] : [])
-    let answer = run(claude, ["-p", "--strict-mcp-config", "--disable-slash-commands", "--permission-mode", "dontAsk",
+    // The user's own Claude Code settings are left out, so an allow rule there cannot widen what this run may touch.
+    let answer = run(claude, ["-p", "--setting-sources", "local", "--strict-mcp-config", "--disable-slash-commands", "--permission-mode", "dontAsk",
                               "--tools", tools.joined(separator: ","),
                               "--allowedTools", "Read(./**)"] + (w.allowChanges ? ["Edit(./**)"] : []),
                      in: dir, input: prompt, limit: 1200)
@@ -766,6 +767,14 @@ func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, branch: Str
     }
     let files = run(git, gitSafe + ["status", "--porcelain"], in: scratch).out
     let changed = files.split(separator: "\n").count
+    // Files that make a repository or its CI run programs are not something a meeting should be able to change.
+    let risky = files.split(separator: "\n").map { $0.dropFirst(3).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
+        .filter { f in [".github/", ".gitlab", ".circleci/", ".claude/", ".husky/", ".githooks/", ".git"].contains { f.hasPrefix($0) || f.contains("/" + $0) } }
+    guard risky.isEmpty else {
+        run(git, gitSafe + ["worktree", "remove", "--force", scratch], in: w.folder)
+        run(git, gitSafe + ["branch", "-D", name], in: w.folder)
+        return (text + "\n\nThe changes were discarded because they touched CI, hook or agent settings: \(risky.joined(separator: ", "))", nil)
+    }
     guard changed > 0,
           run(git, gitSafe + ["add", "-A"], in: scratch).ok,
           run(git, gitSafe + ["commit", "-q", "-m", "Kol watcher: \(w.when.prefix(60))"], in: scratch).ok else {
@@ -773,7 +782,9 @@ func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, branch: Str
         run(git, gitSafe + ["branch", "-D", name], in: w.folder)
         return (text + (changed > 0 ? "\n\nThe changes could not be committed and were discarded." : ""), nil)
     }
-    text += "\n\n\(changed) file\(changed == 1 ? "" : "s") changed on the local branch \(name). Nothing has been pushed.\n\(files)"
+    let diff = run(git, gitSafe + ["show", "--format=", "--no-ext-diff", "--no-textconv", "HEAD"], in: scratch).out
+    text += "\n\n\(changed) file\(changed == 1 ? "" : "s") changed on the local branch \(name). Nothing has been pushed.\n\n"
+        + (diff.count > 6000 ? diff.prefix(6000) + "\n… the rest is on the branch" : diff)
     return (text, name)
 }
 
