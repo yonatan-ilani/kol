@@ -765,27 +765,34 @@ func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, branch: Str
         run(git, gitSafe + ["branch", "-D", name], in: w.folder)
         return (text + "\n\nThe changes were discarded because the working copy's git link was altered.", nil)
     }
-    let files = run(git, gitSafe + ["status", "--porcelain"], in: scratch).out
-    let changed = files.split(separator: "\n").count
-    // Files that make a repository or its CI run programs are not something a meeting should be able to change.
-    let risky = files.split(separator: "\n").map { $0.dropFirst(3).lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "\"")) }
-        .filter { f in [".github/", ".gitlab", ".circleci/", ".claude/", ".husky/", ".githooks/", ".git"].contains { f.hasPrefix($0) || f.contains("/" + $0) } }
-    guard risky.isEmpty else {
+    let discard = { (why: String) -> (String, String?) in
         run(git, gitSafe + ["worktree", "remove", "--force", scratch], in: w.folder)
         run(git, gitSafe + ["branch", "-D", name], in: w.folder)
-        return (text + "\n\nThe changes were discarded because they touched CI, hook or agent settings: \(risky.joined(separator: ", "))", nil)
+        return (text + why, nil)
     }
-    guard changed > 0,
-          run(git, gitSafe + ["add", "-A"], in: scratch).ok,
-          run(git, gitSafe + ["commit", "-q", "-m", "Kol watcher: \(w.when.prefix(60))"], in: scratch).ok else {
-        run(git, gitSafe + ["worktree", "remove", "--force", scratch], in: w.folder)
-        run(git, gitSafe + ["branch", "-D", name], in: w.folder)
-        return (text + (changed > 0 ? "\n\nThe changes could not be committed and were discarded." : ""), nil)
+    guard run(git, gitSafe + ["add", "-A"], in: scratch).ok else { return discard("\n\nThe changes could not be staged and were discarded.") }
+    let files = run(git, gitSafe + ["diff", "--cached", "--name-only", "-z"], in: scratch).out.split(separator: "\0").map(String.init)
+    guard !files.isEmpty else { return discard("") }
+    // Files that make a repository, its CI or its tools run programs are not something a meeting should be able
+    // to change: every dot-file and dot-folder, and the usual build and agent entry points. The list cannot be
+    // complete, which is why nothing is published without the user reading the diff.
+    let entryPoints = ["makefile", "dockerfile", "jenkinsfile", "package.json", "claude.md", "agents.md", "justfile", "rakefile"]
+    let risky = files.filter { f in
+        f.lowercased().split(separator: "/").contains { $0.hasPrefix(".") || entryPoints.contains(String($0)) || $0.contains("pipelines") }
+    }
+    guard risky.isEmpty else {
+        return discard("\n\nThe changes were discarded because they touched build, CI, hook or agent settings: \(risky.joined(separator: ", "))")
+    }
+    guard run(git, gitSafe + ["commit", "-q", "-m", "Kol watcher: \(w.when.prefix(60))"], in: scratch).ok else {
+        return discard("\n\nThe changes could not be committed and were discarded.")
     }
     let diff = run(git, gitSafe + ["show", "--format=", "--no-ext-diff", "--no-textconv", "HEAD"], in: scratch).out
-    text += "\n\n\(changed) file\(changed == 1 ? "" : "s") changed on the local branch \(name). Nothing has been pushed.\n\n"
-        + (diff.count > 6000 ? diff.prefix(6000) + "\n… the rest is on the branch" : diff)
-    return (text, name)
+    text += "\n\n— Written by Kol, not by the agent —\nLocal branch \(name), nothing pushed. Files changed:\n\(files.joined(separator: "\n"))\n\n"
+    // The button to publish is offered only when the whole diff is on screen.
+    guard diff.count <= 8000 else {
+        return (text + "The diff is too long to show here (\(diff.count) characters). Review the branch and push it yourself.", nil)
+    }
+    return (text + diff, name)
 }
 
 /// Pushes a watcher's branch and opens a draft pull request. Returns the pull request's address, or what failed.
