@@ -508,6 +508,68 @@ final class Bubble: ObservableObject {
     }
 }
 
+/// Watcher results float above other apps, because during a meeting the user is not looking at Kol's window.
+final class FindingCard {
+    private let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 360, height: 230),
+                                styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+
+    init(_ m: Meeting, open: @escaping () -> Void) {
+        panel.isOpaque = false
+        panel.backgroundColor = .clear
+        panel.level = .statusBar
+        panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        // Findings quote the meeting, so the card asks macOS to leave it out of screen sharing and recordings.
+        panel.sharingType = .none
+        panel.contentView = NSHostingView(rootView: FindingCardView(m: m, open: open, close: { [weak panel] in panel?.orderOut(nil) }))
+    }
+
+    func show() {
+        let mouse = NSEvent.mouseLocation
+        if let s = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main {
+            panel.setFrameOrigin(NSPoint(x: s.visibleFrame.maxX - panel.frame.width - 16, y: s.visibleFrame.maxY - panel.frame.height - 16))
+        }
+        panel.orderFrontRegardless()
+    }
+
+    func hide() { panel.orderOut(nil) }
+}
+
+struct FindingCardView: View {
+    @ObservedObject var m: Meeting
+    let open: () -> Void, close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "sparkles").foregroundStyle(brand)
+                Text("Kol watcher").font(.caption.weight(.semibold))
+                Spacer()
+                Button("Open Kol", action: open).buttonStyle(.link).font(.caption)
+                Button(action: close) { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("Hide")
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(m.findings.reversed()) { f in
+                        VStack(alignment: .leading, spacing: 3) {
+                            HStack(spacing: 6) {
+                                if f.running { ProgressView().controlSize(.small) }
+                                Text(f.when).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Text(f.text).font(.callout).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .padding(14)
+        .frame(width: 360, height: 230)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(.regularMaterial))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Color.primary.opacity(0.12)))
+    }
+}
+
 struct BubbleView: View {
     @ObservedObject var b: Bubble
 
@@ -797,7 +859,8 @@ final class Meeting: ObservableObject {
     @Published var started: Date?
     @Published var error = ""
     @Published var status = ""
-    @Published var findings: [Finding] = []  // what the watchers found in the latest recording
+    @Published var findings: [Finding] = [] { didSet { onFindings?() } }  // what the watchers found in the latest recording
+    var onFindings: (() -> Void)?
     private var liveLines = 0
     private var lastFired: [UUID: (date: Date, line: Int)] = [:]
     var file = ""  // the session being recorded
@@ -1519,6 +1582,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var watch: AnyCancellable?
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        let card = FindingCard(meeting) { [unowned self] in self.showMeeting() }
+        meeting.onFindings = { [unowned self] in self.meeting.findings.isEmpty ? card.hide() : card.show() }
         let menu = NSMenu()
         menu.addItem(withTitle: "Open Kol", action: #selector(showMeeting), keyEquivalent: "o").target = self
         menu.addItem(.separator())
@@ -1640,6 +1705,8 @@ func render(_ dir: String) -> Never {
     let b = Bubble()
     b.levels = [0.9, 0.7, 0.45, 0.25, 0.1]
     png(BubbleView(b: b).background(Color.gray), NSSize(width: 90, height: 44), "\(dir)/bubble.png")
+    m.findings.append(Finding(when: "Someone gets a term wrong", text: "Checking…"))
+    png(FindingCardView(m: m, open: {}, close: {}).padding(10).background(Color.gray), NSSize(width: 380, height: 250), "\(dir)/card.png")
     exit(0)
 }
 
