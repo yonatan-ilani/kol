@@ -72,7 +72,7 @@ $BIN --selftest clip.wav    # live transcription of a 16 kHz mono 16-bit WAV
 $BIN --diarize clip.wav     # speaker pass; fails unless it finds more than one voice
 $BIN --watch file.md "when" "task"  # trigger check, then a read-only Claude Code run in this folder (add --allow-changes to test edits on a branch)
 $BIN --meeting clip.wav out.md "when" "task"  # the whole after-recording flow on a clip
-$BIN --voices a.wav b.wav   # voice similarity of two clips, 0 to 1 (run from the repo directory)
+$BIN --voices a.wav b.wav   # voice similarity of two clips, 0 to 1
 $BIN --polish "some text"   # dictation cleanup
 $BIN --summarize file.md     # title and summary for a transcript
 $BIN --render build/render  # PNG previews of the window and the bubble

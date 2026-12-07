@@ -426,8 +426,8 @@ func voiceClips(_ pcm: Data, _ turns: [Turn]) -> [(voice: String, pcm: Data)] {
 func embed(_ clips: [Data]) -> [[Double]?]? {
     let fm = FileManager.default
     let uv = tool("uv")
-    let script = [Bundle.main.path(forResource: "embed", ofType: "py"), "embed.py"].compactMap { $0 }
-        .first { fm.fileExists(atPath: $0) }
+    // Only the copy inside the app: a script found in the current folder could be anyone's.
+    let script = Bundle.main.path(forResource: "embed", ofType: "py")
     guard let uv, let script else { log("voice helper unavailable (uv or embed.py missing)"); return nil }
     let dir = fm.temporaryDirectory.appendingPathComponent("kol-\(UUID().uuidString)").path
     try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
