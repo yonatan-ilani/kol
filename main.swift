@@ -38,10 +38,13 @@ final class Hotkey {
 
     private init() {
         // A lone modifier never reaches the hot-key API, so it is watched as a modifier change.
-        NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged) { [weak self] e in
+        let modifier = { [weak self] (e: NSEvent) in
             guard let self, !self.suspended, Int(e.keyCode) == self.code, let key = modifierKeys[self.code] else { return }
             e.modifierFlags.contains(key.flag) ? self.down() : self.up()
         }
+        // The global monitor sees other apps' keys only; the local one covers Kol's own text fields.
+        NSEvent.addGlobalMonitorForEvents(matching: .flagsChanged, handler: modifier)
+        NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { modifier($0); return $0 }
         // Key combinations go through a system hot key, which also keeps the keystroke away from the focused app.
         var events = [EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed)),
                       EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyReleased))]
@@ -1364,11 +1367,11 @@ struct RootView: View {
                 section("Languages", "Kol listens only for these. The main language is assumed when a phrase is too short to tell.") {
                     LanguageSettings()
                 }
-                section("Watchers", "Claude Haiku reads each meeting for the things you describe. When one comes up, Claude Code gets the task and the transcript, and its answer appears on Home and in History.") {
+                section("Watchers", "Claude Haiku reads each meeting for the things you describe. When one comes up, Claude Code gets the task and the transcript, and its answer appears in a floating card and in History.") {
                     WatcherSettings()
                 }
             }
-            .frame(maxWidth: 520, alignment: .leading)
+            .frame(maxWidth: 640, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 24).padding(.top, 22).padding(.bottom, 24)
         }
@@ -1524,6 +1527,15 @@ struct LanguageSettings: View {
     }
 }
 
+/// A text field that grows with a long prompt; the system's bordered style stays one line high.
+struct PromptField: ViewModifier {
+    func body(content: Content) -> some View {
+        content.textFieldStyle(.plain).padding(.horizontal, 8).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(Color(nsColor: .textBackgroundColor)))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color.primary.opacity(0.15)))
+    }
+}
+
 struct WatcherSettings: View {
     @State var watchers = loadWatchers()
 
@@ -1531,9 +1543,9 @@ struct WatcherSettings: View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach($watchers) { $w in
                 VStack(alignment: .leading, spacing: 7) {
-                    TextField("When… (anyone talks about pricing)", text: $w.when, axis: .vertical).lineLimit(1...3)
+                    TextField("When… (anyone talks about pricing)", text: $w.when, axis: .vertical).lineLimit(1...6).modifier(PromptField())
                     TextField("Claude Code should… (check what was said against the docs and list mismatches)", text: $w.task, axis: .vertical)
-                        .lineLimit(2...6)
+                        .lineLimit(3...40).modifier(PromptField())
                     HStack(spacing: 8) {
                         Picker("", selection: $w.live) {
                             Text("After the meeting").tag(false)
@@ -1556,7 +1568,6 @@ struct WatcherSettings: View {
                     Toggle("Let it edit files on a new branch, for you to open as a pull request", isOn: $w.allowChanges)
                         .font(.caption).toggleStyle(.checkbox)
                 }
-                .textFieldStyle(.roundedBorder)
                 .padding(12)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.05)))
             }
@@ -1582,6 +1593,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     var watch: AnyCancellable?
 
     func applicationDidFinishLaunching(_ n: Notification) {
+        // Dictation pastes with Command-V, which reaches a text field only through an Edit menu.
+        let bar = NSMenu(), app = NSMenuItem(), edit = NSMenuItem()
+        app.submenu = NSMenu()
+        app.submenu?.addItem(withTitle: "Quit Kol", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        edit.submenu = NSMenu(title: "Edit")
+        for (title, action, key) in [("Undo", Selector(("undo:")), "z"), ("Redo", Selector(("redo:")), "Z"), ("Cut", #selector(NSText.cut(_:)), "x"),
+                                     ("Copy", #selector(NSText.copy(_:)), "c"), ("Paste", #selector(NSText.paste(_:)), "v"),
+                                     ("Select All", #selector(NSText.selectAll(_:)), "a")] {
+            edit.submenu?.addItem(withTitle: title, action: action, keyEquivalent: key)
+        }
+        bar.addItem(app); bar.addItem(edit)
+        NSApp.mainMenu = bar
         let card = FindingCard(meeting) { [unowned self] in self.showMeeting() }
         meeting.onFindings = { [unowned self] in self.meeting.findings.isEmpty ? card.hide() : card.show() }
         let menu = NSMenu()
@@ -1686,7 +1709,7 @@ func render(_ dir: String) -> Never {
     ]
     m.file = "live"
     m.selected = "live"
-    sampleWatchers = [Watcher(when: "Anyone talks about the rollout plan", task: "Compare what was said with docs/rollout.md and list anything that no longer matches.",
+    sampleWatchers = [Watcher(when: "Anyone talks about the rollout plan", task: "Compare what was said with docs/rollout.md and list anything that no longer matches. Check the dates, the owners and the order of the steps, and say which line of the document each mismatch is on. If the meeting changed a decision, quote the sentence where it changed.",
                               folder: "/Users/me/work/handbook", live: true)]
     m.findings = [Finding(when: "Anyone talks about the rollout plan",
                           text: "docs/rollout.md still says production ships Wednesday; the meeting moved it to Monday.", running: false)]
