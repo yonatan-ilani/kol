@@ -796,10 +796,20 @@ func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, review: Str
     let diff = run(git, gitSafe + ["show", "--format=", "--no-ext-diff", "--no-textconv", "HEAD"], in: scratch)
     let review = "Local branch \(name), nothing pushed. Files changed:\n\(files.joined(separator: "\n"))\n\n"
     // The button to publish is offered only when the whole change is on screen as text.
-    guard diff.ok, !binary, diff.out.count <= 8000, files.allSatisfy({ diff.out.contains("diff --git a/\($0) ") }) else {
-        return (text, review + "The change cannot be shown in full here (\(binary ? "it has binary files" : "\(diff.out.count) characters")). Review the branch and push it yourself.", nil)
+    // Invisible and text-direction characters can make a diff read differently from what it does.
+    let hidden = diff.out.unicodeScalars.contains {
+        $0 != "\n" && $0 != "\t" && [.control, .format, .privateUse, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
+    }
+    guard diff.ok, !binary, !hidden, diff.out.count <= 8000, files.allSatisfy({ diff.out.contains("diff --git a/\($0) ") }) else {
+        let why = binary ? "it has binary files" : hidden ? "it has invisible or text-direction characters" : "\(diff.out.count) characters"
+        return (text, review + "The change cannot be shown in full here (\(why)). Review the branch and push it yourself.", nil)
     }
     return (text, review + diff.out, name)
+}
+
+/// The agent's answer with every line marked, for plain-text records where Kol's own lines follow it.
+func quoted(_ agentText: String) -> String {
+    agentText.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
 }
 
 /// Pushes a watcher's branch and opens a draft pull request. Returns the pull request's address, or what failed.
@@ -1067,7 +1077,7 @@ final class Meeting: ObservableObject {
                         }
                         guard FileManager.default.fileExists(atPath: path) else { return }
                         let old = (try? String(contentsOfFile: findingsFile(path), encoding: .utf8)) ?? ""
-                        writePrivate(Data("\(old)When: \(w.when)\n\(answer.text)\n\(answer.review)\n\n".utf8), findingsFile(path))
+                        writePrivate(Data("\(old)When: \(w.when)\n\(quoted(answer.text))\n\(answer.review)\n\n".utf8), findingsFile(path))
                     }
                 }
             }
@@ -1688,7 +1698,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--watch"), CommandLine.argument
         print("matched: \(reason)")
         DispatchQueue.global().async {
             let answer = runClaude(w, path)
-            print(answer.text + "\n--- from Kol ---\n" + answer.review)
+            print(quoted(answer.text) + "\n" + answer.review)
             if let branch = answer.branch, a.contains("--open-pr") { print(openPullRequest(w.folder, branch, "Kol watcher: \(w.when.prefix(60))", answer.text)) }
             exit(0)
         }
