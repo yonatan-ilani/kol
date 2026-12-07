@@ -797,10 +797,8 @@ func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, review: Str
     let review = "Local branch \(name), nothing pushed. Files changed:\n\(files.joined(separator: "\n"))\n\n"
     // The button to publish is offered only when the whole change is on screen as text.
     // Invisible and text-direction characters can make a diff read differently from what it does.
-    let hidden = diff.out.unicodeScalars.contains {
-        $0 != "\n" && $0 != "\t" && [.control, .format, .privateUse, .lineSeparator, .paragraphSeparator].contains($0.properties.generalCategory)
-    }
-    guard diff.ok, !binary, !hidden, diff.out.count <= 8000, files.allSatisfy({ diff.out.contains("diff --git a/\($0) ") }) else {
+    let hidden = diff.out.unicodeScalars.contains { invisible($0) }
+    guard diff.ok, !binary, !hidden, diff.out.utf8.count <= 8000, files.allSatisfy({ diff.out.contains("diff --git a/\($0) ") }) else {
         let why = binary ? "it has binary files" : hidden ? "it has invisible or text-direction characters" : "\(diff.out.count) characters"
         return (text, review + "The change cannot be shown in full here (\(why)). Review the branch and push it yourself.", nil)
     }
@@ -809,7 +807,14 @@ func runClaude(_ w: Watcher, _ transcript: String) -> (text: String, review: Str
 
 /// The agent's answer with every line marked, for plain-text records where Kol's own lines follow it.
 func quoted(_ agentText: String) -> String {
-    agentText.split(separator: "\n", omittingEmptySubsequences: false).map { "> \($0)" }.joined(separator: "\n")
+    agentText.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+        .map { "> " + String(String.UnicodeScalarView($0.unicodeScalars.filter { !invisible($0) })) }.joined(separator: "\n")
+}
+
+/// Characters that do not show, or that change how the text around them shows.
+func invisible(_ c: Unicode.Scalar) -> Bool {
+    c != "\n" && c != "\t" && (c.properties.isDefaultIgnorableCodePoint || c.properties.isVariationSelector
+        || [.control, .format, .privateUse, .lineSeparator, .paragraphSeparator].contains(c.properties.generalCategory))
 }
 
 /// Pushes a watcher's branch and opens a draft pull request. Returns the pull request's address, or what failed.
