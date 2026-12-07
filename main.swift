@@ -961,6 +961,14 @@ final class Meeting: ObservableObject {
         started = t0
     }
 
+    /// For --meeting: everything that follows a recording, run on a clip as if the microphone had heard it.
+    func finish(clip pcm: Data, at path: String) {
+        file = path
+        FileManager.default.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
+        (audio, offsets, started) = (["mic": pcm], ["mic": 0], Date())
+        stop()
+    }
+
     private func keep(_ source: String, _ pcm: Data, _ t0: Date) {
         audioLock.lock(); defer { audioLock.unlock() }
         if audio[source] == nil { offsets[source] = Date().timeIntervalSince(t0) }
@@ -1772,6 +1780,20 @@ if let i = CommandLine.arguments.firstIndex(of: "--watch"), CommandLine.argument
         }
     }
     dispatchMain()
+}
+if let i = CommandLine.arguments.firstIndex(of: "--meeting"), CommandLine.arguments.count > i + 4 {
+    let a = CommandLine.arguments, m = Meeting()
+    sampleWatchers = [Watcher(when: a[i + 3], task: a[i + 4], folder: FileManager.default.currentDirectoryPath)]
+    m.finish(clip: Data(try! Data(contentsOf: URL(fileURLWithPath: a[i + 1])).dropFirst(44)), at: a[i + 2])
+    let start = Date()
+    Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { _ in
+        let done = m.status.isEmpty && !m.findings.isEmpty && m.findings.allSatisfy { !$0.running } && sessionHeader(a[i + 2]).summary != nil
+        guard done || Date().timeIntervalSince(start) > 240 else { return }
+        print((try? String(contentsOfFile: a[i + 2], encoding: .utf8)) ?? "")
+        m.findings.forEach { print("FINDING [\($0.when)]: \($0.text)") }
+        exit(done ? 0 : 1)
+    }
+    RunLoop.main.run()
 }
 if let i = CommandLine.arguments.firstIndex(of: "--voices") {
     let clips = CommandLine.arguments[(i + 1)...].prefix(2).map { try! Data(contentsOf: URL(fileURLWithPath: $0)).dropFirst(44) }
