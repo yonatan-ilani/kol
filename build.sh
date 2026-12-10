@@ -6,7 +6,7 @@ if [ "$1" = release ]; then
   VERSION=${2:?usage: ./build.sh release 0.1.0}
   [ -z "$(git status --porcelain)" ] || { echo "Commit your changes first." >&2; exit 1; }
 fi
-[ -n "$VERSION" ] || VERSION=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//')
+[ -n "$VERSION" ] || VERSION=$(git tag --sort=-v:refname 2>/dev/null | head -1 | sed 's/^v//')
 [ -n "$VERSION" ] || VERSION=0.0.0
 APP=build/Kol.app
 BIN="$APP/Contents/MacOS/Kol"

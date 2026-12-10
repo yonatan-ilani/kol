@@ -1459,17 +1459,32 @@ struct RootView: View {
                 }
                 .buttonStyle(.plain)
             }
-            if let v = updater.available {
-                Button("Update to \(v)") { updater.install() }
-                    .controlSize(.small).disabled(m.started != nil)
-                    .help(m.started != nil ? "Stop the recording first" : "Downloads the new version and restarts Kol")
-                    .padding(.horizontal, 10).padding(.top, 8)
-            }
-            if !updater.note.isEmpty {
-                Text(updater.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10)
-            }
             Spacer()
-            Text("Kol \(appVersion)").font(.caption2).foregroundStyle(.tertiary).padding(10)
+            if let v = updater.available {
+                let busy = updater.note.hasSuffix("…")
+                Button { updater.install() } label: {
+                    HStack(spacing: 9) {
+                        if busy { ProgressView().controlSize(.small).colorScheme(.dark) }
+                        else { Image(systemName: "arrow.down.circle.fill").font(.system(size: 17)) }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(busy ? updater.note : "Update Kol").font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                            Text("Version \(v)").font(.system(size: 10)).opacity(0.8)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 11).padding(.vertical, 8)
+                    .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(brand.gradient))
+                    .shadow(color: brand.opacity(0.35), radius: 6, y: 2)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain).disabled(busy || m.started != nil).opacity(m.started != nil ? 0.5 : 1)
+                .help(m.started != nil ? "Stop the recording first" : "Downloads the new version and restarts Kol")
+                if !busy && !updater.note.isEmpty {
+                    Text(updater.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 4)
+                }
+            }
+            Text("Kol \(appVersion)").font(.caption2).foregroundStyle(.tertiary).padding(.horizontal, 4).padding(.vertical, 8)
         }
         .padding(.horizontal, 10).padding(.top, 46)
         .frame(width: 168)
@@ -2018,6 +2033,7 @@ func png(_ view: some View, _ size: NSSize, _ path: String) {
 func render(_ dir: String) -> Never {
     _ = NSApplication.shared
     let m = Meeting()
+    Updater.shared.available = "9.9.9"
     m.sessions = [
         Session(path: "live", date: "Dec 5, 10:02", title: "Rollout status and blockers",
                 summary: "Staging is done and production ships Monday. The only blocker is the contract review, due Friday.",
