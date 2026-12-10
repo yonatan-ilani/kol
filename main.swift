@@ -137,6 +137,19 @@ func secret(_ name: String) -> String {
     return ""
 }
 
+/// Writes one key to the keys file, readable by the user only. An empty value removes it.
+func setSecret(_ name: String, _ value: String) {
+    // The file may be a link into the user's own dotfiles; write through it, not over it.
+    let fm = FileManager.default, dir = (keyFile as NSString).deletingLastPathComponent, file = (keyFile as NSString).resolvingSymlinksInPath
+    let value = value.components(separatedBy: .whitespacesAndNewlines).joined()
+    var lines = ((try? String(contentsOfFile: keyFile, encoding: .utf8)) ?? "").split(separator: "\n").map(String.init)
+    lines.removeAll { $0.hasPrefix(name + "=") }
+    if !value.isEmpty { lines.append("\(name)=\(value)") }
+    try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+    fm.createFile(atPath: file, contents: Data((lines.joined(separator: "\n") + "\n").utf8), attributes: [.posixPermissions: 0o600])
+    try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
+}
+
 let polishPrompt = """
 You clean up dictated text before it is pasted. The user message is a raw speech transcript inside <transcript> tags. Return only the cleaned text, nothing else.
 - Fix minor grammar, punctuation and capitalization. Keep the speaker's words, meaning, tone and language. Do not rephrase, shorten, add or answer anything.
@@ -1420,7 +1433,7 @@ enum Page: String, CaseIterable {
 
 struct RootView: View {
     @ObservedObject var m: Meeting
-    @State var page = Page.home
+    @State var page = secret("ELEVENLABS_API_KEY").isEmpty ? Page.settings : Page.home
     @ObservedObject var updater = Updater.shared
     @AppStorage("hotkeyName") var storedHotkeyName = ""  // re-renders the hint when the shortcut changes
 
@@ -1639,6 +1652,9 @@ struct RootView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 26) {
                 pageTitle("Settings")
+                section("API keys", "Kol sends audio to ElevenLabs for transcription and text to Anthropic for clean-up and summaries. The keys are saved on this Mac only, in ~/.config/kol/env.") {
+                    KeySettings()
+                }
                 section("Dictation shortcut", "Hold it in any app to dictate. Release to paste the text.") {
                     ShortcutRecorder()
                 }
@@ -1802,6 +1818,36 @@ struct LanguageSettings: View {
                 }
             }
             .fixedSize().padding(.top, 4)
+        }
+    }
+}
+
+struct KeySettings: View {
+    @State var eleven = secret("ELEVENLABS_API_KEY")
+    @State var anthropic = secret("ANTHROPIC_API_KEY")
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            field("ElevenLabs", "Required", $eleven, "ELEVENLABS_API_KEY", "https://elevenlabs.io/app/settings/api-keys")
+            field("Anthropic", "Optional. Without it, dictation pastes the raw transcript and sessions are listed by date.",
+                  $anthropic, "ANTHROPIC_API_KEY", "https://console.anthropic.com/settings/keys")
+            if eleven.isEmpty {
+                Label("Kol cannot transcribe until you add an ElevenLabs key.", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+            }
+        }
+    }
+
+    func field(_ title: String, _ note: String, _ value: Binding<String>, _ name: String, _ link: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 8) {
+                Text(title).font(.system(size: 12, weight: .medium)).frame(width: 78, alignment: .leading)
+                SecureField("Paste the key", text: value).modifier(PromptField())
+                    .onChange(of: value.wrappedValue) { setSecret(name, $0) }
+                if !value.wrappedValue.isEmpty { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green).help("Saved") }
+                Link("Get a key", destination: URL(string: link)!).font(.caption)
+            }
+            Text(note).font(.caption2).foregroundStyle(.secondary).padding(.leading, 86)
         }
     }
 }
@@ -2088,6 +2134,10 @@ if let i = CommandLine.arguments.firstIndex(of: "--diarize") {
         exit(Set((turns ?? []).map(\.speaker)).count > 1 ? 0 : 1)
     }
     dispatchMain()
+}
+if let i = CommandLine.arguments.firstIndex(of: "--set-key"), CommandLine.arguments.count > i + 1 {
+    setSecret(CommandLine.arguments[i + 1], readLine() ?? "")
+    exit(0)
 }
 if let i = CommandLine.arguments.firstIndex(of: "--verify-update"), CommandLine.arguments.count > i + 1 {
     print(signedLikeThisApp(CommandLine.arguments[i + 1]) ? "accepted" : "refused")

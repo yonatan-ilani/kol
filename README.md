@@ -15,7 +15,7 @@ The whole app is one Swift file with no dependencies.
 
 ## Setup
 
-Put the keys in `~/.config/kol/env`:
+Paste the keys in Settings → API keys; Kol opens there on first launch. They are saved in `~/.config/kol/env`, which you can also write yourself:
 
 ```
 ELEVENLABS_API_KEY=...

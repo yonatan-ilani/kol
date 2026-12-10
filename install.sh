@@ -31,6 +31,6 @@ $SUDO rm -rf "$DEST/Kol.app"
 $SUDO mv "$tmp/Kol.app" "$DEST/Kol.app"
 
 echo "Installed: $DEST/Kol.app"
-[ -f "$HOME/.config/kol/env" ] || echo "Note: Kol reads its API keys from ~/.config/kol/env. The README lists them."
+[ -f "$HOME/.config/kol/env" ] || echo "Next: paste your ElevenLabs key in Kol's Settings, which opens now."
 command -v claude >/dev/null 2>&1 || echo "Note: watchers need Claude Code (the 'claude' command), signed in once."
 open "$DEST/Kol.app"
