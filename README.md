@@ -9,7 +9,7 @@ The whole app is one Swift file with no dependencies.
 
 ## Requirements
 
-- macOS 14 or later, with the Xcode command line tools (`xcode-select --install`)
+- macOS 14 or later on an Apple Silicon Mac. Building from source also needs the Xcode command line tools (`xcode-select --install`).
 - An [ElevenLabs](https://elevenlabs.io) API key, for transcription (Scribe v3 Live while you speak, Scribe v3 for the speaker pass)
 - An [Anthropic](https://console.anthropic.com) API key, for the dictation cleanup and the session summaries (Claude Haiku 5.5). Without one, dictation pastes the raw transcript and sessions are listed by date.
 
@@ -22,12 +22,24 @@ ELEVENLABS_API_KEY=...
 ANTHROPIC_API_KEY=...
 ```
 
-Build and run:
+Install the latest release into `/Applications`:
+
+```sh
+curl -fsSL https://github.com/yonatan-ilani/kol/releases/latest/download/install.sh | bash
+```
+
+Or build from source and run:
 
 ```sh
 ./build.sh
 open build/Kol.app
 ```
+
+## Updates
+
+Kol checks the [releases](https://github.com/yonatan-ilani/kol/releases) when it starts and every hour. When a newer version exists, an "Update" button appears under Settings in the sidebar; nothing installs until you click it. Kol installs a download only when it is signed with the same certificate as the running copy, so a copy built from source without that certificate does not update itself: use `git pull` and `./build.sh`.
+
+To publish a version: `./build.sh release 0.1.0`. It builds, tags `v0.1.0`, and creates the GitHub release with the app and `install.sh`. Releases must be built on the Mac that holds the signing certificate; a release signed otherwise is refused by installed copies, and macOS asks for the permissions again.
 
 macOS asks for three permissions:
 

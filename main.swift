@@ -554,7 +554,7 @@ struct FindingCardView: View {
                             }
                             AgentText(text: f.text)
                             if let url = f.link { Button("Open pull request") { NSWorkspace.shared.open(url) }.controlSize(.small) }
-                            else if f.branch != nil { Button("Open pull request") { m.publish(f.id) }.controlSize(.small) }
+                            else if f.branch != nil { Button("Review changes") { NSApp.sendAction(#selector(AppDelegate.showMeeting), to: nil, from: nil) }.controlSize(.small) }
                             else if !f.review.isEmpty { Text("Kol has changes for you to review. Open Kol.").font(.caption.weight(.semibold)).foregroundStyle(brand) }
                         }
                     }
@@ -1337,6 +1337,82 @@ func spokenLanguages() -> [String] {
     return codes.isEmpty ? ["en"] : codes
 }
 
+// MARK: Updates
+
+let appVersion = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
+let releasesRepo = "yonatan-ilani/kol"
+
+/// True when the app at `path` is intact and signed with the same certificate and identifier as this running copy.
+/// An update inherits every permission Kol was granted, so nothing signed otherwise may replace it. A copy built
+/// from source without the certificate matches no other build, so it never updates itself.
+func signedLikeThisApp(_ path: String) -> Bool {
+    var me: SecCode?, myFile: SecStaticCode?, mine: SecRequirement?, other: SecStaticCode?
+    guard SecCodeCopySelf([], &me) == errSecSuccess, let me,
+          SecCodeCopyStaticCode(me, [], &myFile) == errSecSuccess, let myFile,
+          SecCodeCopyDesignatedRequirement(myFile, [], &mine) == errSecSuccess, let mine,
+          SecStaticCodeCreateWithPath(URL(fileURLWithPath: path) as CFURL, [], &other) == errSecSuccess, let other else { return false }
+    let strict = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode)
+    return SecStaticCodeCheckValidity(other, strict, mine) == errSecSuccess
+}
+
+final class Updater: ObservableObject {
+    static let shared = Updater()
+    @Published var available: String?
+    @Published var note = ""
+    private var timer: Timer?
+
+    func start() {
+        check()
+        timer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in self?.check() }
+    }
+
+    func check() {
+        let url = URL(string: "https://api.github.com/repos/\(releasesRepo)/releases/latest")!
+        URLSession.shared.dataTask(with: url) { data, _, _ in
+            guard let data, let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let tag = (json["tag_name"] as? String)?.trimmingCharacters(in: CharacterSet(charactersIn: "v")),
+                  tag.range(of: #"^\d+(\.\d+)*$"#, options: .regularExpression) != nil else { return }
+            let newer = tag.compare(appVersion, options: .numeric) == .orderedDescending
+            DispatchQueue.main.async { self.available = newer ? tag : nil }
+        }.resume()
+    }
+
+    func install() {
+        guard let v = available, note != "Downloading…" else { return }
+        note = "Downloading…"
+        let fm = FileManager.default
+        let url = URL(string: "https://github.com/\(releasesRepo)/releases/download/v\(v)/Kol.app.tar.gz")!
+        URLSession.shared.downloadTask(with: url) { file, response, _ in
+            let dir = fm.temporaryDirectory.appendingPathComponent("kol-update-\(UUID().uuidString)")
+            let app = dir.appendingPathComponent("Kol.app")
+            var problem = "The download failed. Try again later."
+            defer {
+                try? fm.removeItem(at: dir)
+                DispatchQueue.main.async { self.note = problem }
+            }
+            guard let file, (response as? HTTPURLResponse)?.statusCode == 200,
+                  (try? fm.createDirectory(at: dir, withIntermediateDirectories: true)) != nil,
+                  run("/usr/bin/tar", ["-xzf", file.path, "-C", dir.path], in: dir.path).ok else { return }
+            // The version must be the one offered, or an old signed release could be served in its place.
+            let got = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist"))?["CFBundleShortVersionString"] as? String
+            guard got == v, signedLikeThisApp(app.path) else {
+                problem = "The update was refused: it is not signed like this copy of Kol. Reinstall with the command in the README."
+                return
+            }
+            guard (try? fm.replaceItemAt(Bundle.main.bundleURL, withItemAt: app)) != nil else {
+                problem = "Kol could not replace itself. Reinstall with the command in the README."
+                return
+            }
+            problem = "Restarting…"
+            let again = Process()
+            again.executableURL = URL(fileURLWithPath: "/bin/sh")
+            again.arguments = ["-c", "sleep 1; open \"$0\"", Bundle.main.bundlePath]
+            try? again.run()
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }.resume()
+    }
+}
+
 enum Page: String, CaseIterable {
     case home = "Home", history = "History", settings = "Settings"
     var icon: String { ["Home": "house", "History": "clock.arrow.circlepath", "Settings": "gearshape"][rawValue]! }
@@ -1345,6 +1421,7 @@ enum Page: String, CaseIterable {
 struct RootView: View {
     @ObservedObject var m: Meeting
     @State var page = Page.home
+    @ObservedObject var updater = Updater.shared
     @AppStorage("hotkeyName") var storedHotkeyName = ""  // re-renders the hint when the shortcut changes
 
     var body: some View {
@@ -1382,7 +1459,17 @@ struct RootView: View {
                 }
                 .buttonStyle(.plain)
             }
+            if let v = updater.available {
+                Button("Update to \(v)") { updater.install() }
+                    .controlSize(.small).disabled(m.started != nil)
+                    .help(m.started != nil ? "Stop the recording first" : "Downloads the new version and restarts Kol")
+                    .padding(.horizontal, 10).padding(.top, 8)
+            }
+            if !updater.note.isEmpty {
+                Text(updater.note).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true).padding(.horizontal, 10)
+            }
             Spacer()
+            Text("Kol \(appVersion)").font(.caption2).foregroundStyle(.tertiary).padding(10)
         }
         .padding(.horizontal, 10).padding(.top, 46)
         .frame(width: 168)
@@ -1851,6 +1938,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         log("launched: accessibility=\(accessibility) screenRecording=\(CGPreflightScreenCaptureAccess())")
         Hotkey.shared.down = { [weak self] in self?.dictation.down() }
         Hotkey.shared.up = { [weak self] in self?.dictation.up() }
+        Updater.shared.start()
         showMeeting()
     }
 
@@ -1984,6 +2072,10 @@ if let i = CommandLine.arguments.firstIndex(of: "--diarize") {
         exit(Set((turns ?? []).map(\.speaker)).count > 1 ? 0 : 1)
     }
     dispatchMain()
+}
+if let i = CommandLine.arguments.firstIndex(of: "--verify-update"), CommandLine.arguments.count > i + 1 {
+    print(signedLikeThisApp(CommandLine.arguments[i + 1]) ? "accepted" : "refused")
+    exit(0)
 }
 if let i = CommandLine.arguments.firstIndex(of: "--watch"), CommandLine.arguments.count > i + 3 {
     let a = CommandLine.arguments, path = URL(fileURLWithPath: a[i + 1]).path
