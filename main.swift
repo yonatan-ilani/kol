@@ -1152,9 +1152,7 @@ final class Meeting: ObservableObject {
         NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
             self?.stop(because: "The recording was stopped and saved because the Mac went to sleep.")
         }
-        refresh()
-        selected = sessions.first?.path
-        lines = selected.map(parseTranscript) ?? []
+        refresh()  // nothing is selected at launch, so the window opens on Home
     }
 
     func refresh() {
@@ -1564,9 +1562,7 @@ struct RootView: View {
                 Group {
                     if showSettings { settings }
                     else if let s = current { detail(s) }
-                    else {
-                        placeholder("Hold \(hotkeyName()) anywhere to dictate", "Or start a recording for a live transcript with speakers.")
-                    }
+                    else { home }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 if !showSettings && !m.findings.isEmpty {
@@ -1585,11 +1581,36 @@ struct RootView: View {
         .onChange(of: renameFocus) { if !renameFocus { renaming = nil } }
     }
 
+    var home: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Kol").font(.system(size: 24, weight: .bold, design: .rounded))
+                Text("Dictate anywhere. Transcribe meetings.").font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 24).padding(.top, m.error.isEmpty && m.status.isEmpty ? 34 : 8).padding(.bottom, 14)
+            Divider()
+            placeholder("Hold \(hotkeyName()) anywhere to dictate", "Or start a recording for a live transcript with speakers.")
+        }
+    }
+
     // MARK: Sidebar
 
     var sidebar: some View {
         VStack(alignment: .leading, spacing: 10) {
             recordButton
+            let atHome = !showSettings && m.selected == nil
+            Button { m.selected = nil; showSettings = false } label: {
+                HStack(spacing: 8) {
+                    Image(systemName: "house").frame(width: 16)
+                    Text("Home")
+                    Spacer()
+                }
+                .font(.system(size: 12.5, weight: atHome ? .semibold : .regular))
+                .padding(.horizontal, 9).padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(atHome ? Color.primary.opacity(0.09) : .clear))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                 TextField("Search recordings", text: $query).textFieldStyle(.plain)
@@ -2425,6 +2446,8 @@ func render(_ dir: String) -> Never {
     png(BubbleView(b: b).background(Color.gray), NSSize(width: 90, height: 44), "\(dir)/bubble.png")
     m.findings.append(Finding(when: "Someone gets a term wrong", text: "Checking…"))
     png(FindingCardView(m: m, open: {}, close: {}).padding(10).background(Color.gray), NSSize(width: 380, height: 250), "\(dir)/card.png")
+    (m.started, m.selected, m.findings) = (nil, nil, [])
+    png(RootView(m: m, showSettings: false), size, "\(dir)/home.png")
     exit(0)
 }
 
