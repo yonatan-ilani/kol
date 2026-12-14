@@ -1216,6 +1216,12 @@ final class Meeting: ObservableObject {
                 let fd = open(self.file, O_WRONLY | O_NOFOLLOW)
                 guard fd >= 0 else { return }
                 let out = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+                // Someone else's file put in its place, or a second name for it, would receive the transcript.
+                var info = stat()
+                guard fstat(fd, &info) == 0, info.st_uid == getuid(), info.st_nlink == 1, info.st_mode & S_IFMT == S_IFREG else {
+                    log("the recording's file was replaced; not writing to it")
+                    return
+                }
                 let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
                 let line = Line(time: f.string(from: Date()), speaker: speaker, text: t)
                 let first = out.seekToEndOfFile() == 0
