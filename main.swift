@@ -390,12 +390,15 @@ struct Turn {
     var text: String
 }
 
+/// Writes a file only its owner can read. The recordings folder can be one the user shares with others, so
+/// the temporary file gets a name nobody can guess and is never opened through a link; the rename then
+/// replaces whatever is at `path`, a link included, and does not follow it.
 func writePrivate(_ data: Data, _ path: String) {
-    let fd = open(path + ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0o600)
-    guard fd >= 0 else { return }
-    fchmod(fd, 0o600)
-    FileHandle(fileDescriptor: fd, closeOnDealloc: true).write(data)
-    rename(path + ".tmp", path)
+    let tmp = path + ".\(UUID().uuidString).tmp"
+    let fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
+    guard fd >= 0 else { log("could not write \(path)"); return }
+    let saved = fchmod(fd, 0o600) == 0 && (try? FileHandle(fileDescriptor: fd, closeOnDealloc: true).write(contentsOf: data)) != nil
+    if !saved || rename(tmp, path) != 0 { unlink(tmp); log("could not write \(path)") }
 }
 
 /// Batch transcription that tells voices apart, which the live endpoint cannot. Calls back with nil on failure.
@@ -1208,7 +1211,11 @@ final class Meeting: ObservableObject {
         s.onCommit = { t in
             DispatchQueue.main.async {
                 self.partial[speaker] = nil
-                guard !t.isEmpty, let out = FileHandle(forWritingAtPath: self.file) else { return }
+                guard !t.isEmpty else { return }
+                // Never through a link: the recordings folder may be one that other people can write to.
+                let fd = open(self.file, O_WRONLY | O_NOFOLLOW)
+                guard fd >= 0 else { return }
+                let out = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
                 let f = DateFormatter(); f.dateFormat = "HH:mm:ss"
                 let line = Line(time: f.string(from: Date()), speaker: speaker, text: t)
                 let first = out.seekToEndOfFile() == 0
@@ -1233,7 +1240,7 @@ final class Meeting: ObservableObject {
         // A folder the user chose keeps its own permissions; each file in it is still private.
         if transcriptDir == defaultTranscriptDir { try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: transcriptDir) }
         file = "\(transcriptDir)/meeting-\(f.string(from: Date())).md"
-        FileManager.default.createFile(atPath: file, contents: nil, attributes: [.posixPermissions: 0o600])
+        writePrivate(Data(), file)
         error = ""
         live = []
         findings = []; liveLines = 0; lastFired = [:]
