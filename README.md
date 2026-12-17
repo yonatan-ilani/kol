@@ -1,47 +1,45 @@
 # Kol
 
-A small macOS app for voice input. Kol means "voice" in Hebrew.
+Voice input for macOS: push-to-talk dictation and live meeting transcription. Kol means "voice" in Hebrew.
 
-- **Dictate anywhere.** Hold a shortcut, speak, release. The text is cleaned up and pasted into whatever input has focus. A floating pill shows the microphone level while you hold the key. Your latest 200 dictations are kept on this Mac so you can copy one again from Home; Settings has a switch to turn that off and a button to clear them.
-- **Transcribe meetings.** Record a session and watch a live transcript of your microphone ("Me") and the computer's audio ("Them"). When you stop, a second pass labels each voice and Claude Haiku writes a title, a summary and the to-dos. Home shows the week at a glance and a history of what you recorded and dictated. The Recordings page lists every session, with a search field and filters; a session opens on its title, date, summary, to-dos and your own notes, with the transcript beside them. Hover or right-click a session to rename it. Sessions are saved as Markdown files in `~/Transcripts`, or in the folder you choose in Settings, where you can also switch on a JSON copy of each one. Every file has the same shape (a front matter block with `title`, `date` and `subtitle`, then `## Summary`, `## To-dos`, `## Notes` and `## Transcript`), so a folder of them can be searched or parsed by other tools.
+The whole app is one Swift file with no dependencies. You bring your own API keys, so there is no subscription.
 
-The whole app is one Swift file with no dependencies.
+## What it does
 
-## Requirements
+- **Dictate anywhere.** Hold a shortcut, speak, release. The text is cleaned up and pasted into whatever input has focus.
+- **Transcribe meetings.** Record a session and watch a live transcript of your microphone ("Me") and the computer's audio ("Them"). When you stop, each voice is labelled and Claude Haiku writes a title, a summary and the to-dos.
+- **Act on what was said.** A watcher listens for something you describe and has [Claude Code](https://claude.com/claude-code) do a task when it comes up.
+- **Keep plain files.** Every session is a Markdown file in a folder you choose, so other tools can search or parse it.
 
-- macOS 14 or later on an Apple Silicon Mac. Building from source also needs the Xcode command line tools (`xcode-select --install`).
-- An [ElevenLabs](https://elevenlabs.io) API key, for transcription (Scribe v3 Live while you speak, Scribe v3 for the speaker pass)
-- An [Anthropic](https://console.anthropic.com) API key, for the dictation cleanup and the session summaries (Claude Haiku 5.5). Without one, dictation pastes the raw transcript and sessions are listed by date.
+## Install
 
-## Setup
+You need macOS 14 or later on an Apple Silicon Mac.
 
-Paste the keys in Settings → API keys; Kol opens there on first launch. They are saved in `~/.config/kol/env`, which you can also write yourself:
+```sh
+curl -fsSL https://github.com/yonatan-ilani/kol/releases/latest/download/install.sh | bash
+```
+
+This puts the latest release in `/Applications`.
+
+### API keys
+
+Kol opens on Settings → API keys at first launch. Paste the keys there.
+
+| Key | Used for | Without it |
+|---|---|---|
+| [ElevenLabs](https://elevenlabs.io) | Transcription (Scribe v3 Live while you speak, Scribe v3 for the speaker pass) | Kol cannot transcribe |
+| [Anthropic](https://console.anthropic.com) | Dictation cleanup, session summaries and watcher checks (Claude Haiku 5.5) | Dictation pastes the raw transcript and sessions are listed by date |
+
+The keys are saved in `~/.config/kol/env`, which you can also write yourself:
 
 ```
 ELEVENLABS_API_KEY=...
 ANTHROPIC_API_KEY=...
 ```
 
-Install the latest release into `/Applications`:
+### Permissions
 
-```sh
-curl -fsSL https://github.com/yonatan-ilani/kol/releases/latest/download/install.sh | bash
-```
-
-Or build from source and run:
-
-```sh
-./build.sh
-open build/Kol.app
-```
-
-## Updates
-
-Kol checks the [releases](https://github.com/yonatan-ilani/kol/releases) when it starts and every hour. When a newer version exists, an "Update" button appears above Settings in the sidebar; nothing installs until you click it. Kol installs a download only when it is signed with the same certificate as the running copy, so a copy built from source without that certificate does not update itself: use `git pull` and `./build.sh`.
-
-To publish a version: `./build.sh release 0.1.0`. It builds, tags `v0.1.0`, and creates the GitHub release with the app and `install.sh`. Releases must be built on the Mac that holds the signing certificate; a release signed otherwise is refused by installed copies, and macOS asks for the permissions again.
-
-macOS asks for three permissions:
+macOS asks for three permissions. Restart Kol after granting Accessibility or Screen Recording.
 
 | Permission | Needed for |
 |---|---|
@@ -49,35 +47,112 @@ macOS asks for three permissions:
 | Microphone | Dictation and the "Me" side of meetings |
 | Screen & System Audio Recording | The "Them" side of meetings |
 
-Restart Kol after granting Accessibility or Screen Recording.
+### Updates
+
+Kol checks the [releases](https://github.com/yonatan-ilani/kol/releases) when it starts and every hour. When a newer version exists, an "Update" button appears above Settings in the sidebar. Nothing installs until you click it.
+
+## Dictation
+
+- **Shortcut:** Right Option by default. In Settings, click the shortcut button and press any key combination, a single modifier key, or a function key to change it.
+- **Pill:** a floating pill shows the microphone level while you hold the key.
+- **Languages:** English and Hebrew by default. Add or remove languages in Settings; the live model only listens for the ones listed.
+- **Dictionary:** list product names, people and abbreviations in Settings. Both the live model and the speaker pass are told to listen for them, which matters most for English terms inside another language.
+- **Lists:** when you say something like "the action items are…", the items are pasted as a list.
+- **History:** your latest 200 dictations are kept on this Mac so you can copy one again from Home. Settings has a switch to turn that off and a button to clear them.
+
+Dictation pastes through the clipboard and restores the previous contents afterwards.
+
+## Meetings
+
+Click "New recording". Use headphones; otherwise the microphone also picks up the speakers and the other side appears twice.
+
+- **Home** shows the week at a glance and a history of what you recorded and dictated.
+- **Recordings** lists every session, with a search field and filters. A session opens on its title, date, summary, to-dos and your own notes, with the transcript beside them. Hover or right-click a session to rename it.
+- **Categories** are labels with a colour that you define in Settings and give to a recording on its page. Recordings can be filtered by category.
+
+### Session files
+
+Sessions are saved as Markdown files in `~/Transcripts`, or in the folder you choose in Settings. Settings can also switch on a JSON copy of each one.
+
+Every file has the same shape:
+
+```markdown
+---
+title: "..."
+date: ...
+subtitle: "..."
+category: "..."
+---
+
+## Summary
+## To-dos
+## Notes
+## Transcript
+```
+
+## Watchers
+
+On the Watchers page, describe something to listen for and what Claude Code should do when it comes up, either during the meeting or after it. Claude Haiku checks the transcript. On a match, Claude Code runs in the place you chose, and its answer appears in a floating card at the top right of the screen, under the open recording in Kol's window, and in the recording.
+
+A watcher can also be checked against text you dictate with the shortcut. Each dictation then costs one Claude Haiku call per such watcher.
+
+### Where a watcher works
+
+The menu lists the repositories you use most in Claude Code, takes any folder, or clones a GitHub repository (`owner/name`, through `gh`) into `~/.config/kol/repos`. A clone is updated before each run, so the agent never sees unfinished work in your own checkout.
+
+### What a watcher may do
+
+A watcher never gets a shell, connectors or skills, only file tools. By default it can only read. With the box that allows changes ticked:
+
+- **In a git repository,** it edits a throwaway copy. Kol fetches the remote first and starts that copy from the remote's default branch, so the pull request does not conflict with it. The result is committed to a local `kol/...` branch, Kol shows you the diff, and a button under the recording pushes it and opens a draft pull request.
+- **In any other folder** (an Obsidian vault, for example), it edits a copy. Kol shows the diff, and "Apply changes" copies the files into the real folder, saves what they replace under `~/.config/kol/backups`, and leaves alone any file you changed in the meantime.
+
+Guards on changes:
+
+- Edits that touch dot-files or build files are discarded.
+- The button is withheld when the change has binary files or invisible characters.
+- Edits to `AGENTS.md` or `CLAUDE.md` are kept but never published by Kol itself: you press the button.
+
+A watcher can also open the draft pull request by itself. This is a box per watcher, on by default, and applies only when every changed file is `.md`, because pushing runs the repository's CI. The link then shows in the card and in the recording.
+
+### Before you allow changes
+
+A watcher hands what people said in a meeting to an agent. With changes allowed, anyone in the meeting can influence what it writes, and opening the pull request runs the repository's CI on those files. Read the branch before you press the button. A watcher set to open the pull request by itself sends text written from your meeting to GitHub before you have read it.
+
+## Limits
+
+- Live transcription has no speaker detection. Real speaker labels appear only after you stop a recording.
+- The speaker-pass model occasionally gets stuck repeating a syllable and drops minutes of speech. Kol detects this, tries up to three times, and otherwise keeps the live transcript.
+- A recording stops and is saved by itself after 2 hours (change it in Settings) and when the Mac goes to sleep. A closed lid that does not put the Mac to sleep, as with an external display, is covered only by the time limit.
+- A live watcher is checked every 5 transcript lines and waits 5 minutes after it fires.
+- The audio of a recording is held in memory until the speaker pass finishes, about 4 MB per minute.
+
+## Development
+
+### Build from source
+
+Needs the Xcode command line tools (`xcode-select --install`).
+
+```sh
+./build.sh
+open build/Kol.app
+```
+
+A copy built from source does not update itself, because Kol installs a download only when it is signed with the same certificate as the running copy. Use `git pull` and `./build.sh`.
 
 ### Keeping permissions across rebuilds
 
 macOS ties a granted permission to the app's code signature. `build.sh` signs ad hoc by default, so every rebuild loses the grants. To keep them, create a self-signed code-signing certificate named `Murmur Dev` in your login keychain (Keychain Access → Certificate Assistant → Create a Certificate, type "Code Signing"). `build.sh` uses it when it exists.
 
-## Using it
+### Publishing a version
 
-- **Dictation shortcut:** Right Option by default. In Settings, click the shortcut button and press any key combination, a single modifier key, or a function key to change it.
-- **Languages:** English and Hebrew by default. Add or remove languages in Settings; the live model only listens for the ones listed.
-- **Dictionary:** list product names, people and abbreviations in Settings. Both the live model and the speaker pass are told to listen for them, which matters most for English terms inside another language.
-- **Lists:** when you say something like "the action items are…", the items are pasted as a list.
-- **Watchers:** on the Watchers page, describe something to listen for and what [Claude Code](https://claude.com/claude-code) should do when it comes up, either during the meeting or after it. Claude Haiku checks the transcript; on a match, Claude Code runs in the place you chose and its answer appears in a floating card at the top right of the screen, under the open recording in Kol's window, and in the recording. A watcher never gets a shell, connectors or skills, only file tools. By default it can only read. With the box ticked, it edits a throwaway copy of the folder's git repository; Kol fetches the remote first and starts that copy from the remote's default branch, so the pull request does not conflict with it; then it commits the result to a local `kol/...` branch, shows you the diff, and a button under the recording pushes it and opens a draft pull request. In a folder that is not a repository (an Obsidian vault, for example) it edits a copy instead: Kol shows the diff, and "Apply changes" copies the files into the real folder, saves what they replace under `~/.config/kol/backups`, and leaves alone any file you changed in the meantime. Edits that touch dot-files or build files are discarded, and the button is withheld when the change has binary files or invisible characters. A watcher can also open the draft pull request by itself (a box per watcher, on by default, and only when every changed file is `.md`, because pushing runs the repository's CI); its link then shows in the card and in the recording. Edits to `AGENTS.md` or `CLAUDE.md` are kept but never published by Kol itself: you press the button.
-- **Watchers on dictation:** a watcher can also be checked against text you dictate with the shortcut. Each dictation then costs one Claude Haiku call per such watcher.
-- **Where a watcher works:** the menu lists the repositories you use most in Claude Code, takes any folder, or clones a GitHub repository (`owner/name`, through `gh`) into `~/.config/kol/repos` and updates it before each run, so the agent never sees unfinished work in your own checkout.
-- **Meetings:** click "New recording". Use headphones; otherwise the microphone also picks up the speakers and the other side appears twice.
+```sh
+./build.sh release 0.1.0
+```
 
-## Limits
+It builds, tags `v0.1.0`, and creates the GitHub release with the app and `install.sh`. Releases must be built on the Mac that holds the signing certificate; a release signed otherwise is refused by installed copies, and macOS asks for the permissions again.
 
-- The speaker-pass model occasionally gets stuck repeating a syllable and drops minutes of speech. Kol detects this, tries up to three times, and otherwise keeps the live transcript.
-- Live transcription has no speaker detection. Real speaker labels appear only after you stop a recording.
-- The speaker pass tells people apart by voice, so one person putting on different voices is still one speaker.
-- A watcher hands what people said in a meeting to an agent. With changes allowed, anyone in the meeting can influence what it writes, and opening the pull request runs the repository's CI on those files. Read the branch before you press the button. A watcher set to open the pull request by itself sends text written from your meeting to GitHub before you have read it.
-- A recording stops and is saved by itself after 2 hours (change it in Settings) and when the Mac goes to sleep. A closed lid that does not put the Mac to sleep, as with an external display, is covered only by the time limit.
-- A live watcher is checked every 5 transcript lines and waits 5 minutes after it fires.
-- Dictation pastes through the clipboard and restores the previous contents afterwards.
-- The audio of a recording is held in memory until the speaker pass finishes, about 4 MB per minute.
-
-## Checks
+### Checks
 
 ```sh
 BIN=build/Kol.app/Contents/MacOS/Kol
