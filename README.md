@@ -1,15 +1,28 @@
-# Kol
+<p align="center">
+  <img src="icon.png" width="112" alt="Kol icon">
+</p>
 
-Voice input for macOS: push-to-talk dictation and live meeting transcription. Kol means "voice" in Hebrew.
+<h1 align="center">Kol</h1>
 
-The whole app is one Swift file with no dependencies. You bring your own API keys, so there is no subscription.
+<p align="center">
+  <b>Talk instead of type. Leave every meeting with the summary and the to-dos already written.</b><br>
+  Push-to-talk dictation and live meeting transcription for macOS. Kol means "voice" in Hebrew.
+</p>
 
-## What it does
+<p align="center">
+  <img src="docs/session.png" width="820" alt="A recorded meeting in Kol: title, summary, to-dos and notes on the left, the transcript on the right">
+</p>
 
-- **Dictate anywhere.** Hold a shortcut, speak, release. The text is cleaned up and pasted into whatever input has focus.
-- **Transcribe meetings.** Record a session and watch a live transcript of your microphone ("Me") and the computer's audio ("Them"). When you stop, each voice is labelled and Claude Haiku writes a title, a summary and the to-dos.
-- **Act on what was said.** A watcher listens for something you describe and has [Claude Code](https://claude.com/claude-code) do a task when it comes up.
-- **Keep plain files.** Every session is a Markdown file in a folder you choose, so other tools can search or parse it.
+## Why Kol
+
+| The problem | What Kol does |
+|---|---|
+| Typing is slower than talking, and most dictation tools want a subscription. | Hold a key, speak, release. The cleaned-up text is pasted where your cursor is. You pay only for your own API usage. |
+| After a meeting, nobody writes down what was decided. | Each recording ends with a title, a summary and the to-dos, with every voice labelled. |
+| Decisions made in a meeting never reach the docs or the tickets. | A watcher listens for a topic and has [Claude Code](https://claude.com/claude-code) do the follow-up, up to a draft pull request. |
+| Meeting notes get locked inside one more app. | Every session is a plain Markdown file in a folder you choose, so other tools and agents can read it. |
+
+The whole app is one Swift file with no dependencies.
 
 ## Install
 
@@ -64,6 +77,10 @@ Dictation pastes through the clipboard and restores the previous contents afterw
 
 ## Meetings
 
+<p align="center">
+  <img src="docs/home.png" width="820" alt="Kol's Home page: this week's recordings, meeting time, open to-dos and a history of recordings and dictations">
+</p>
+
 Click "New recording". Use headphones; otherwise the microphone also picks up the speakers and the other side appears twice.
 
 - **Home** shows the week at a glance and a history of what you recorded and dictated.
@@ -92,7 +109,15 @@ category: "..."
 
 ## Watchers
 
-On the Watchers page, describe something to listen for and what Claude Code should do when it comes up, either during the meeting or after it. Claude Haiku checks the transcript. On a match, Claude Code runs in the place you chose, and its answer appears in a floating card at the top right of the screen, under the open recording in Kol's window, and in the recording.
+<p align="center">
+  <img src="docs/watchers.png" width="820" alt="The Watchers page: what to listen for, the task for Claude Code, when to run it and in which folder">
+</p>
+
+On the Watchers page, describe something to listen for and what [Claude Code](https://claude.com/claude-code) should do when it comes up, either during the meeting or after it. Claude Haiku checks the transcript. On a match, Claude Code runs in the place you chose, and its answer appears in a floating card at the top right of the screen, under the open recording in Kol's window, and in the recording.
+
+<p align="center">
+  <img src="docs/watcher-card.png" width="380" alt="A watcher's floating card: the rollout doc was out of date, so it was updated, with a button to review the changes">
+</p>
 
 A watcher can also be checked against text you dictate with the shortcut. Each dictation then costs one Claude Haiku call per such watcher.
 
@@ -165,4 +190,4 @@ $BIN --summarize file.md     # title and summary for a transcript
 $BIN --render build/render  # PNG previews of the window and the bubble
 ```
 
-`icon.png` is rendered from `icon.svg`; the command is in `build.sh`.
+`icon.png` is rendered from `icon.svg`; the command is in `build.sh`. The pictures in `docs/` come from `--render`, which draws the window with sample data.
